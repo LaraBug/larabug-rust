@@ -1,0 +1,33 @@
+name: tests
+
+# Runs on the Forgejo mirror at git.intil.li, not on GitHub. The mirror syncs
+# on every GitHub push and only ever sees pushes, so there is no pull_request
+# trigger: every branch is tested on push, and the result is reported back to
+# the commit on GitHub as a status.
+on:
+  push:
+
+jobs:
+  rust:
+    name: Rust
+    # Forgejo runners are Linux only. ubuntu-latest is the runner's own image,
+    # not GitHub's.
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Install Rust
+        uses: https://github.com/dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Check formatting
+        run: cargo fmt --all --check
+
+      - name: Lint
+        run: cargo clippy --all-targets --all-features -- -D warnings
+
+      - name: Run tests
+        run: cargo test --all-features

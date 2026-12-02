@@ -1,0 +1,12 @@
+[package]
+name = "larabug"
+version = "0.0.0"
+edition = "2021"
+rust-version = "1.85"
+description = "Error tracking and monitoring for Rust and Laravel Rust applications, reported to LaraBug"
+license = "MIT"
+repository = "https://github.com/LaraBug/larabug-rust"
+homepage = "https://www.larabug.com"
+publish = false
+
+[dependencies]
