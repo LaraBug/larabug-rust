@@ -184,10 +184,21 @@ fn is_machinery(frame: &Frame) -> bool {
         return true;
     };
 
-    // The SDK's own code, except its tests, which are the failing code when
-    // the tests take a stack trace.
+    // The SDK's own tests are the failing code when they take a stack trace.
+    if function.contains("::tests::") {
+        return false;
+    }
+
+    // The SDK's own code. An inlined function is named without its module in
+    // a release build with line tables (`report_error<E>` rather than
+    // `larabug::client::report_error<E>`), so it is also recognised by the
+    // file it is in. The standard library's files are all under `/rustc/`.
     let is_the_sdk = function.starts_with("larabug::") || function.starts_with("<larabug::");
-    if is_the_sdk && !function.contains("::tests::") {
+    let in_machinery_file = frame
+        .path
+        .as_deref()
+        .is_some_and(|path| path.starts_with("/rustc/") || is_an_sdk_file(path));
+    if is_the_sdk || in_machinery_file {
         return true;
     }
 
@@ -208,6 +219,19 @@ fn is_machinery(frame: &Frame) -> bool {
     ];
 
     machinery.iter().any(|prefix| function.starts_with(prefix))
+}
+
+/// Whether the file is one of the SDK's files that run while a stack trace is
+/// taken. Compared the way the files are shown, since the compiler names them
+/// the same way in the stack trace as in `file!()`, relative or absolute.
+fn is_an_sdk_file(path: &str) -> bool {
+    let this_file = file!();
+    let directory = this_file.strip_suffix("backtrace.rs").unwrap_or(this_file);
+    let shown = display_path(path);
+
+    ["client.rs", "lib.rs", "panic.rs", "laravel.rs"]
+        .iter()
+        .any(|file| shown == display_path(&format!("{directory}{file}")))
 }
 
 #[cfg(test)]
@@ -279,6 +303,27 @@ mod tests {
         );
         assert_eq!(frames[3].line, Some(9));
         assert_eq!(frames[3].column, None);
+    }
+
+    #[test]
+    fn leaves_out_the_sdk_when_inlining_shortened_its_names() {
+        // What a release build with `debug = "line-tables-only"` prints: the
+        // inlined functions lose their module.
+        let printed = format!(
+            "   0: report_error<plain::SettingsError>
+             at {sdk}client.rs:125:31
+   1: index<u32>
+             at /rustc/abc123/library/core/src/slice/index.rs:238:10
+   2: main
+             at ./examples/plain.rs:21:9
+",
+            sdk = file!().strip_suffix("backtrace.rs").unwrap()
+        );
+
+        let frames = parse(&printed);
+
+        assert_eq!(frames[0].function.as_deref(), Some("main"));
+        assert_eq!(frames[0].file.as_deref(), Some("examples/plain.rs"));
     }
 
     #[test]

@@ -25,6 +25,8 @@
 //! A Laravel Rust application registers the service provider instead, behind
 //! the `laravel` feature. See [`laravel`].
 
+#![forbid(unsafe_code)]
+
 /// Notes one of the SDK's own failures. With the `laravel` feature it is a
 /// `debug` line in the application's log, under the `larabug` target. Without
 /// it, there is no log to write to, so the failure is only swallowed.
