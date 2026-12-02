@@ -1,0 +1,24 @@
+[package]
+name = "larabug-sample"
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.99"
+description = "A Laravel Rust application that fails in every way LaraBug should hear about"
+publish = false
+
+# Laravel finds an application's code by the library's name, which is always `app`.
+[lib]
+name = "app"
+path = "src/lib.rs"
+
+[[bin]]
+name = "larabug-sample"
+path = "src/main.rs"
+
+[dependencies]
+laravel-rust = { version = "0.1.4", default-features = false, features = ["database-sqlite"] }
+larabug = { path = "..", features = ["laravel"] }
+thiserror = "2"
+
+# A workspace of its own, so the SDK's builds and tests never include it.
+[workspace]
