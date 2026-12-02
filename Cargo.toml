@@ -1,12 +1,39 @@
 [package]
 name = "larabug"
 version = "0.0.0"
-edition = "2021"
-rust-version = "1.85"
+edition = "2024"
+# What the crate itself needs. The `laravel` feature needs Rust 1.99, which
+# `laravel-rust` declares itself, so Cargo says so when it is turned on.
+rust-version = "1.88"
 description = "Error tracking and monitoring for Rust and Laravel Rust applications, reported to LaraBug"
 license = "MIT"
 repository = "https://github.com/LaraBug/larabug-rust"
 homepage = "https://www.larabug.com"
 publish = false
+# The sample application and the CI workflow are not part of the crate.
+exclude = ["sample/", ".forgejo/", "SPIKE.md"]
+
+[features]
+default = []
+# The service provider for Laravel Rust. Off by default, so a plain Rust
+# application never compiles a web framework.
+laravel = ["dep:laravel-rust", "dep:tracing", "dep:tracing-subscriber"]
 
 [dependencies]
+# Builds the JSON that is posted. Only the `Value` type and the `json!` macro
+# are used, so serde's derive macros are not pulled in.
+serde_json = "1"
+# A small blocking HTTP client, run on the SDK's own thread so it never needs
+# an async runtime. rustls with ring is the TLS stack Laravel Rust already
+# compiles, so a Laravel application does not build a second one.
+ureq = { version = "3.1", default-features = false, features = ["rustls"] }
+
+laravel-rust = { version = "0.1.4", default-features = false, optional = true }
+tracing = { version = "0.1", optional = true }
+tracing-subscriber = { version = "0.3", default-features = false, features = ["registry", "std"], optional = true }
+
+# Runs only with `--features laravel` (or `--all-features`), so the default
+# test run never compiles the framework.
+[[test]]
+name = "laravel"
+required-features = ["laravel"]
