@@ -101,6 +101,7 @@ pub fn flush(timeout: Duration) -> bool {
 
 /// Keeps the SDK's queue from being thrown away when the application exits.
 /// See [`init`].
+#[derive(Debug)]
 pub struct Guard {
     _private: (),
 }

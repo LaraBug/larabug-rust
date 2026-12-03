@@ -6,8 +6,9 @@
 //! request monitoring redacts, such as `cookie`, are added to that list.
 //!
 //! Messages are text rather than keys and values, so they get a narrower
-//! treatment: the password in a URL (`postgres://app:secret@db/app`) and a
-//! bearer token are masked, since those are what error messages quote.
+//! treatment: the password in a URL (`postgres://app:secret@db/app`), a
+//! bearer token, and the value of a secret written as `key=value`
+//! (`password=hunter2`) are masked, since those are what error messages quote.
 
 use serde_json::Value;
 
@@ -16,7 +17,8 @@ const MASK: &str = "***";
 
 /// The keys whose values are never sent. The PHP SDK's default `blacklist`,
 /// followed by the headers in its `redact_headers` and the field names in its
-/// `redact_fields` that the blacklist does not already cover.
+/// `redact_fields` that the blacklist does not already cover, and the usual
+/// names of an API key.
 const PATTERNS: &[&str] = &[
     "*authorization*",
     "*password*",
@@ -32,6 +34,10 @@ const PATTERNS: &[&str] = &[
     "cookie",
     "set-cookie",
     "x-api-key",
+    // Not in the PHP SDK's lists: an API key by its usual names.
+    "*api_key*",
+    "*api-key*",
+    "*apikey*",
     "*secret*",
     "*card*",
 ];
@@ -67,7 +73,47 @@ pub(crate) fn mask_value(value: Value) -> Value {
 
 /// The text with the passwords in its URLs and its bearer tokens masked.
 pub(crate) fn mask_text(text: &str) -> String {
-    mask_bearer_tokens(&mask_url_passwords(text))
+    mask_assignments(&mask_bearer_tokens(&mask_url_passwords(text)))
+}
+
+/// `password=hunter2` becomes `password=***`, for every key that is a secret.
+fn mask_assignments(text: &str) -> String {
+    let is_key_character =
+        |character: char| character.is_alphanumeric() || character == '_' || character == '-';
+    let ends_a_value =
+        |character: char| character.is_whitespace() || "&,;\"')]}".contains(character);
+
+    let mut masked = String::with_capacity(text.len());
+    let mut rest = text;
+
+    while let Some(equals) = rest.find('=') {
+        let (before, after) = rest.split_at(equals);
+        let after = &after[1..];
+
+        // The key is the run of word characters right before the `=`.
+        let key_start = before
+            .char_indices()
+            .rev()
+            .take_while(|(_, character)| is_key_character(*character))
+            .last()
+            .map_or(before.len(), |(index, _)| index);
+        let key = &before[key_start..];
+
+        masked.push_str(before);
+        masked.push('=');
+
+        let value_end = after.find(ends_a_value).unwrap_or(after.len());
+
+        if !key.is_empty() && value_end > 0 && is_secret_key(key) {
+            masked.push_str(MASK);
+            rest = &after[value_end..];
+        } else {
+            rest = after;
+        }
+    }
+
+    masked.push_str(rest);
+    masked
 }
 
 /// The URL with the values of its secret query parameters masked, so a reset
@@ -329,5 +375,23 @@ mod tests {
             mask_text("ünïcode://ü:ß@höst/ok"),
             "ünïcode://ü:***@höst/ok"
         );
+    }
+
+    #[test]
+    fn masks_secrets_written_as_key_and_value_in_text() {
+        assert_eq!(
+            mask_text("Suite secret leak [rs1] password=hunter2 api_key=sk_live_4242"),
+            "Suite secret leak [rs1] password=*** api_key=***"
+        );
+        assert_eq!(
+            mask_text("retry=3 token=abc, page=2"),
+            "retry=3 token=***, page=2"
+        );
+        assert_eq!(mask_text("a == b and x=1"), "a == b and x=1");
+        assert_eq!(
+            mask_text("=leading and trailing="),
+            "=leading and trailing="
+        );
+        assert_eq!(mask_text("pässwörd=ü secret=ß"), "pässwörd=ü secret=***");
     }
 }

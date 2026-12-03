@@ -96,7 +96,7 @@ fn create() -> Application {
     app
 }
 
-pub async fn fails() -> laravel::Result<String> {
+async fn fails() -> laravel::Result<String> {
     laravel::context::add("tenant", "acme");
     laravel::context::add("api_token", "abc123");
     laravel::context::add("user", serde_json::json!({ "id": 7 }));
@@ -104,15 +104,15 @@ pub async fn fails() -> laravel::Result<String> {
     Err(laravel::Error::msg("the disk is full"))
 }
 
-pub async fn panics() -> String {
+async fn panics() -> String {
     panic!("the report can't be read")
 }
 
-pub async fn missing() -> laravel::Result<String> {
+async fn missing() -> laravel::Result<String> {
     Err(laravel::abort(404))
 }
 
-pub async fn carries_on() -> String {
+async fn carries_on() -> String {
     laravel::report(std::io::Error::other("the recommendations are down"));
 
     "fine".to_string()

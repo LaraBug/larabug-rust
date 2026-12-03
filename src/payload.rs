@@ -504,6 +504,52 @@ mod tests {
         assert_eq!(exception["line"], 0);
     }
 
+    /// The contract with the server, read from `ApiController::log` in
+    /// larabug-app: the keys it takes out of `exception`, and the two things
+    /// that make it refuse or silently drop a report.
+    #[test]
+    fn has_every_key_the_server_reads() {
+        let payload = build(captured(), &settings());
+        let exception = payload["exception"].as_object().unwrap();
+
+        // `trace_id` and `parent_trace_id` are read too, and deliberately not
+        // sent: they link an error to a monitored request, which this SDK
+        // does not record.
+        for key in [
+            "host",
+            "environment",
+            "error",
+            "method",
+            "class",
+            "file",
+            "file_type",
+            "line",
+            "fullUrl",
+            "executor",
+            "frames",
+            "storage",
+            "exception",
+            "project_version",
+            "custom_data",
+        ] {
+            assert!(exception.contains_key(key), "the server reads `{key}`");
+        }
+
+        for key in ["project", "additional", "user", "occurred_at"] {
+            assert!(
+                payload.as_object().unwrap().contains_key(key),
+                "the server reads `{key}`"
+            );
+        }
+
+        // Refused with a 422 when the message is empty.
+        assert!(!exception["exception"].as_str().unwrap().is_empty());
+        // A line that is not a number throws on the server.
+        assert!(exception["line"].is_u64());
+        // The source map job picks up reports that have this key.
+        assert!(exception["custom_data"].get("stacktrace").is_none());
+    }
+
     #[test]
     fn leads_the_stack_with_the_exact_location_and_quotes_the_source() {
         let mut captured = captured();

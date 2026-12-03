@@ -96,6 +96,7 @@ use crate::capture::{Captured, Location, Origin, Trace};
 use crate::client::{self, TestOutcome};
 
 /// Registers LaraBug with a Laravel Rust application. See the [module](self).
+#[derive(Debug)]
 pub struct LaraBugServiceProvider;
 
 /// The provider's configuration section, read from the environment. An
@@ -215,7 +216,7 @@ impl Drop for FlushOnExit {
 /// The `larabug:test` command.
 ///
 /// Send a test report to LaraBug, to check that this application is set up.
-#[derive(clap::Parser)]
+#[derive(Debug, clap::Parser)]
 #[command(name = "larabug:test")]
 pub struct TestCommand;
 

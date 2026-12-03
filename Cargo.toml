@@ -1,6 +1,6 @@
 [package]
 name = "larabug"
-version = "0.0.0"
+version = "0.1.0-beta.1"
 edition = "2024"
 # What the crate itself needs. The `laravel` feature needs Rust 1.99, which
 # `laravel-rust` declares itself, so Cargo says so when it is turned on.
@@ -10,8 +10,13 @@ license = "MIT"
 repository = "https://github.com/LaraBug/larabug-rust"
 homepage = "https://www.larabug.com"
 publish = false
-# The sample application and the CI workflow are not part of the crate.
-exclude = ["sample/", ".forgejo/", "SPIKE.md"]
+# The suite application, the screenshots and the CI workflow are not part of the crate.
+exclude = ["suite/", "docs/", ".forgejo/", "SPIKE.md"]
+
+[lints.rust]
+unsafe_code = "forbid"
+missing_docs = "warn"
+missing_debug_implementations = "warn"
 
 [features]
 default = []
