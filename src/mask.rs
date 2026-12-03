@@ -70,6 +70,65 @@ pub(crate) fn mask_text(text: &str) -> String {
     mask_bearer_tokens(&mask_url_passwords(text))
 }
 
+/// The URL with the values of its secret query parameters masked, so a reset
+/// token or a signed URL's signature never leaves the process:
+/// `/reset?token=abc&page=2` becomes `/reset?token=***&page=2`.
+pub(crate) fn mask_query(url: &str) -> String {
+    let Some((before, query)) = url.split_once('?') else {
+        return url.to_string();
+    };
+
+    // A fragment is never sent by a browser, but a URL may still hold one.
+    let (query, fragment) = match query.split_once('#') {
+        Some((query, fragment)) => (query, Some(fragment)),
+        None => (query, None),
+    };
+
+    let masked: Vec<String> = query
+        .split('&')
+        .map(|pair| match pair.split_once('=') {
+            Some((key, _)) if is_secret_key(key) || key.eq_ignore_ascii_case("signature") => {
+                format!("{key}={MASK}")
+            }
+            _ => pair.to_string(),
+        })
+        .collect();
+
+    match fragment {
+        Some(fragment) => format!("{before}?{}#{fragment}", masked.join("&")),
+        None => format!("{before}?{}", masked.join("&")),
+    }
+}
+
+/// The path with the segments of its secret route parameters masked. With the
+/// route `/reset-password/{token}`, the path `/reset-password/8f2c` becomes
+/// `/reset-password/***`.
+pub(crate) fn mask_route_parameters(path: &str, route: &str) -> String {
+    let path_segments: Vec<&str> = path.split('/').collect();
+    let route_segments: Vec<&str> = route.split('/').collect();
+
+    // A route that does not line up with the path says nothing about it.
+    if path_segments.len() != route_segments.len() {
+        return path.to_string();
+    }
+
+    path_segments
+        .iter()
+        .zip(&route_segments)
+        .map(|(segment, pattern)| {
+            let parameter = pattern
+                .strip_prefix('{')
+                .and_then(|name| name.strip_suffix('}'));
+
+            match parameter {
+                Some(name) if is_secret_key(name) => MASK,
+                _ => segment,
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("/")
+}
+
 /// `scheme://user:password@host` becomes `scheme://user:***@host`.
 fn mask_url_passwords(text: &str) -> String {
     let mut masked = String::with_capacity(text.len());
@@ -221,6 +280,33 @@ mod tests {
                 "user": { "token": "***" },
             })
         );
+    }
+
+    #[test]
+    fn masks_secret_query_parameters() {
+        assert_eq!(
+            mask_query("https://shop.test/reset?token=abc123&page=2"),
+            "https://shop.test/reset?token=***&page=2"
+        );
+        assert_eq!(
+            mask_query("/download?expires=1796213355&signature=a353972d#top"),
+            "/download?expires=1796213355&signature=***#top"
+        );
+        assert_eq!(mask_query("/orders?page=2&flag"), "/orders?page=2&flag");
+        assert_eq!(mask_query("/orders"), "/orders");
+    }
+
+    #[test]
+    fn masks_secret_route_parameters() {
+        assert_eq!(
+            mask_route_parameters("/reset-password/8f2c", "/reset-password/{token}"),
+            "/reset-password/***"
+        );
+        assert_eq!(
+            mask_route_parameters("/orders/42/ship", "/orders/{order}/ship"),
+            "/orders/42/ship"
+        );
+        assert_eq!(mask_route_parameters("/a/b/c", "/a/{token}"), "/a/b/c");
     }
 
     #[test]

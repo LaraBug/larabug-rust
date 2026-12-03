@@ -16,6 +16,10 @@ use crate::transport::{self, Endpoint, Transport};
 /// The client, once `init` has run.
 static CLIENT: OnceLock<Client> = OnceLock::new();
 
+/// How long the panic hook waits for its report when the process may be about
+/// to end. Long enough for one request, short enough not to hold up a crash.
+const WAIT_WHEN_THE_PROCESS_MAY_END: Duration = Duration::from_secs(2);
+
 /// How long a panic the hook reported counts as already reported, when the
 /// framework reports the same panic again as an error.
 #[cfg_attr(not(feature = "laravel"), allow(dead_code))]
@@ -170,6 +174,91 @@ pub(crate) fn report_panic(info: &PanicHookInfo<'_>) {
         thread: current_thread_name(),
         occurred_at: SystemTime::now(),
     });
+
+    // Usually the report is sent in the background while the application
+    // carries on. But a panic on the main thread that nothing catches ends the
+    // program, and with `panic = "abort"` every panic does, before the SDK's
+    // thread gets to send anything. So in those two cases the hook waits for
+    // the report, for a moment at most.
+    if cfg!(panic = "abort") || on_the_main_thread() {
+        client.transport.flush(WAIT_WHEN_THE_PROCESS_MAY_END);
+    }
+}
+
+/// Whether this is the thread `main` runs on, which Rust names `main`.
+fn on_the_main_thread() -> bool {
+    std::thread::current().name() == Some("main")
+}
+
+/// What became of a test report.
+#[cfg_attr(not(feature = "laravel"), allow(dead_code))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum TestOutcome {
+    /// The SDK is not running, so there is nothing to test.
+    NotRunning,
+    /// LaraBug accepted the report.
+    Accepted,
+    /// LaraBug answered with this status instead of accepting it.
+    Refused(u16),
+    /// No answer came back: the server is unreachable, or too slow.
+    NoAnswer,
+    /// The report was never sent, because the queue is full or LaraBug asked
+    /// the SDK to pause a moment ago.
+    NotSent,
+}
+
+/// Sends a test report and waits to see what LaraBug makes of it.
+#[cfg_attr(not(feature = "laravel"), allow(dead_code))]
+pub(crate) fn send_test_report(wait: Duration) -> TestOutcome {
+    use std::sync::atomic::Ordering;
+
+    let Some(client) = get() else {
+        return TestOutcome::NotRunning;
+    };
+
+    let counters = client.transport.counters();
+    let sent_before = counters.sent.load(Ordering::SeqCst);
+    let failed_before = counters.failed.load(Ordering::SeqCst);
+
+    // The time makes each test report its own, or the second one within a
+    // minute would be held back as a repeat of the first.
+    let now = SystemTime::now();
+    let seconds = now
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .map(|time| time.as_secs())
+        .unwrap_or_default();
+
+    let queued = client.transport.enqueue(Captured {
+        class: "larabug::TestReport".to_string(),
+        message: format!("This is a test report from the LaraBug SDK for Rust ({seconds})"),
+        causes: Vec::new(),
+        location: None,
+        trace: Trace::None,
+        origin: current_origin(),
+        context: Map::new(),
+        user: None,
+        thread: current_thread_name(),
+        occurred_at: now,
+    });
+
+    if !queued {
+        return TestOutcome::NotSent;
+    }
+
+    client.transport.flush(wait);
+
+    if counters.sent.load(Ordering::SeqCst) > sent_before {
+        return TestOutcome::Accepted;
+    }
+
+    if counters.failed.load(Ordering::SeqCst) == failed_before {
+        return TestOutcome::NotSent;
+    }
+
+    match counters.last_status.load(Ordering::SeqCst) {
+        0 => TestOutcome::NoAnswer,
+        status => TestOutcome::Refused(status),
+    }
 }
 
 /// The message a panic was raised with. `panic!` with a plain string carries

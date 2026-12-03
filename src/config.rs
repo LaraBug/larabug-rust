@@ -16,6 +16,7 @@ use crate::Dsn;
 /// let _larabug = larabug::init(config);
 /// ```
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct Config {
     /// Where reports go, and the keys they are sent with.
     pub dsn: Dsn,

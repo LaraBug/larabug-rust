@@ -18,6 +18,10 @@ default = []
 # The service provider for Laravel Rust. Off by default, so a plain Rust
 # application never compiles a web framework.
 laravel = ["dep:laravel-rust", "dep:tracing", "dep:tracing-subscriber"]
+# Check certificates against the operating system's store instead of the built
+# in list of public authorities. For a self hosted LaraBug whose certificate
+# comes from a company's own authority.
+platform-certs = ["ureq/platform-verifier"]
 
 [dependencies]
 # Builds the JSON that is posted. Only the `Value` type and the `json!` macro

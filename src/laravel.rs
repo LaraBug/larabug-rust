@@ -24,30 +24,67 @@
 //! Like the PHP SDK, it only reports in the environments listed in
 //! `LB_ENVIRONMENTS` (comma separated), which defaults to `production`.
 //!
+//! To check the setup, run the application's `larabug:test` command. It sends
+//! a test report and says whether LaraBug accepted it.
+//!
+//! # Settings
+//!
+//! | Variable | What it sets | Default |
+//! | --- | --- | --- |
+//! | `LB_DSN` | Where to report. Nothing is reported without it. | none |
+//! | `LB_ENVIRONMENTS` | The environments (`APP_ENV`) to report in, comma separated. | `production` |
+//! | `LB_RELEASE` | The application's version, shown with each report. | none |
+//! | `LB_CAPTURE_PANICS` | Whether the SDK installs its panic hook. | `true` |
+//!
+//! To keep an error type out of LaraBug, use the framework's own
+//! `errors.dont_report::<E>()`, which keeps it from every reporter.
+//!
 //! # How it finds out what an error came from
 //!
 //! Laravel runs each request, job, scheduled task and command inside a
 //! `tracing` span that names it. The provider adds a small `tracing` layer
 //! that keeps those names for the thread that is working on them, and the
-//! reporter and the panic hook read them from there.
+//! reporter and the panic hook read them from there. A middleware of the
+//! provider, [`record_request`], adds the request's URL, address and headers.
+//! Secret headers, query parameters and route parameters are masked before
+//! anything is sent.
+//!
+//! # Panics
+//!
+//! Laravel catches a panic in a handler, a job or a task and reports it as an
+//! error, but by then the stack of where it happened is gone. So the SDK
+//! installs a panic hook, which reports the panic with its stack, and skips
+//! the copy the framework reports a moment later. With `LB_CAPTURE_PANICS=false`
+//! the hook is not installed, and a panic is reported with only its file and
+//! line.
 //!
 //! # The user
 //!
 //! The framework does not tell a reporter who is signed in. Add the user to
-//! the context in a middleware, and the SDK sends it as the report's user:
+//! the context in a middleware of the `web` group, and the SDK sends it as the
+//! report's user:
 //!
 //! ```ignore
-//! laravel::context::add("user", serde_json::json!({ "id": user.id, "email": user.email }));
+//! #[middleware]
+//! pub async fn identify_user(auth: Auth<User>, request: Request, next: Next) -> laravel::Result<Response> {
+//!     if let Some(user) = auth.user().await? {
+//!         laravel::context::add("user", serde_json::json!({ "id": user.id, "email": user.email }));
+//!     }
+//!
+//!     Ok(next.run(request).await)
+//! }
 //! ```
 
 use std::cell::RefCell;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 
-use laravel::config::{Config as AppConfig, Env};
+use laravel::config::{Config as AppConfig, Env, Section};
+use laravel::console::{Console, clap};
 use laravel::container::{Container, Registrar};
 use laravel::context::Context;
 use laravel::foundation::ServiceProvider;
+use laravel::http::{HeaderMap, Next, Request, Response, middleware};
 use serde_json::{Map, Value};
 use tracing::field::{Field, Visit};
 use tracing::span::{Attributes, Id, Record};
@@ -56,7 +93,7 @@ use tracing_subscriber::registry::LookupSpan;
 
 use crate::Dsn;
 use crate::capture::{Captured, Location, Origin, Trace};
-use crate::client;
+use crate::client::{self, TestOutcome};
 
 /// Registers LaraBug with a Laravel Rust application. See the [module](self).
 pub struct LaraBugServiceProvider;
@@ -78,6 +115,10 @@ pub struct LaraBugConfig {
     pub environments: Vec<String>,
     /// The application's version, from `LB_RELEASE`.
     pub release: Option<String>,
+    /// Whether the SDK installs its panic hook, from `LB_CAPTURE_PANICS`. On
+    /// by default. Without the hook, a panic the framework catches is still
+    /// reported, with its file and line but without its stack.
+    pub capture_panics: bool,
     /// Whether `LB_DSN` was set to something that is not a DSN, so the
     /// provider can say so once the log is there to say it in.
     invalid_dsn: bool,
@@ -106,10 +147,15 @@ impl ServiceProvider for LaraBugServiceProvider {
             dsn,
             environments,
             release: env.get::<String>("LB_RELEASE"),
+            capture_panics: env.get::<bool>("LB_CAPTURE_PANICS").unwrap_or(true),
         });
     }
 
     fn register(&self, app: &mut Registrar) {
+        // Always there, also when LaraBug is off, since saying why it is off
+        // is half of what the command is for.
+        app.commands().add::<TestCommand>();
+
         let settings = app.config().section::<LaraBugConfig>().clone();
         let environment = app.config().app.env.to_string();
 
@@ -124,8 +170,10 @@ impl ServiceProvider for LaraBugServiceProvider {
         let mut config = crate::Config::new(dsn);
         config.environment = environment;
         config.release = settings.release;
+        config.capture_panics = settings.capture_panics;
 
-        // Starts the queue's thread and the panic hook. The framework
+        // Starts the queue's thread and, unless it is turned off, the panic
+        // hook. The framework
         // installed its own panic hook before any provider ran, so the SDK's
         // runs first and sees every panic, including the ones the framework
         // catches.
@@ -133,6 +181,7 @@ impl ServiceProvider for LaraBugServiceProvider {
 
         app.logging().layer(WorkLayer);
         app.errors().report_all(report);
+        app.middleware().append(record_request);
 
         // Dropped when the application shuts down, which gives the reports of
         // a short command, such as `schedule:run`, the time to go out.
@@ -160,6 +209,150 @@ struct FlushOnExit;
 impl Drop for FlushOnExit {
     fn drop(&mut self) {
         client::flush(Duration::from_secs(2));
+    }
+}
+
+/// The `larabug:test` command.
+///
+/// Send a test report to LaraBug, to check that this application is set up.
+#[derive(clap::Parser)]
+#[command(name = "larabug:test")]
+pub struct TestCommand;
+
+#[laravel::console::command]
+impl TestCommand {
+    async fn handle(self, console: &mut Console, settings: Section<LaraBugConfig>) -> u8 {
+        let environment = laravel::config().app.env.to_string();
+
+        if settings.invalid_dsn {
+            console.error("LB_DSN is set, but it is not a valid DSN.");
+            console.line("It looks like https://login-key:project-key@www.larabug.com/api/log.");
+            return 1;
+        }
+
+        let Some(dsn) = &settings.dsn else {
+            console.error("LB_DSN is not set, so LaraBug is not reporting.");
+            console.line("Copy the DSN of your application from LaraBug into your .env file.");
+            return 1;
+        };
+
+        if !settings.environments.contains(&environment) {
+            console.error(format!(
+                "LaraBug does not report in the `{environment}` environment."
+            ));
+            console.line(format!(
+                "It reports in: {}. Add `{environment}` to LB_ENVIRONMENTS to report here too.",
+                settings.environments.join(", ")
+            ));
+            return 1;
+        }
+
+        console.line(format!("Sending a test report to {}...", dsn.server()));
+
+        match client::send_test_report(Duration::from_secs(10)) {
+            TestOutcome::Accepted => {
+                console.success(
+                    "LaraBug accepted the test report. It is in your application's issues.",
+                );
+                0
+            }
+            TestOutcome::Refused(status) => {
+                console.error(format!("LaraBug answered with status {status}."));
+                console.line(match status {
+                    401 | 403 => {
+                        "The keys in LB_DSN are not accepted. Copy the DSN from LaraBug again."
+                    }
+                    402 => "The plan's limit is reached, or the application is deactivated.",
+                    404 => "The DSN's address is not a LaraBug endpoint. It ends in /api/log.",
+                    422 => "The account is not verified, or the report was not understood.",
+                    429 => "Too many requests. Wait a minute and run the command again.",
+                    _ => "See the status for what went wrong.",
+                });
+                1
+            }
+            TestOutcome::NoAnswer => {
+                console.error("LaraBug did not answer.");
+                console.line("Check that this machine can reach the address in LB_DSN.");
+                1
+            }
+            TestOutcome::NotSent => {
+                console.error("The test report was not sent.");
+                console.line(
+                    "LaraBug asked the SDK to pause a moment ago. Wait a minute and try again.",
+                );
+                1
+            }
+            TestOutcome::NotRunning => {
+                console.error("LaraBug is not running in this application.");
+                1
+            }
+        }
+    }
+}
+
+/// The middleware that notes a request's URL, address and headers, so a
+/// report about the request can carry them. The provider adds it to the
+/// global middleware. Nothing is sent from here, and secrets are masked when a
+/// report is built.
+#[middleware]
+pub async fn record_request(request: Request, next: Next) -> Response {
+    note_request(&request);
+
+    next.run(request).await
+}
+
+/// Keeps the request's details with the request's span.
+fn note_request(request: &Request) {
+    let Some(work) = innermost_work() else {
+        return;
+    };
+
+    // `try_lock`, as everywhere a request is being served: never wait.
+    if let Ok(mut work) = work.try_lock() {
+        work.request = Some(RequestDetails {
+            url: request.full_url(),
+            ip: request.ip().to_string(),
+            headers: request.headers().clone(),
+        });
+    }
+}
+
+/// What the middleware saw of a request.
+#[derive(Debug)]
+struct RequestDetails {
+    url: String,
+    ip: String,
+    headers: HeaderMap,
+}
+
+impl RequestDetails {
+    /// The headers by name. A header that came several times is joined, the
+    /// way HTTP reads it.
+    fn headers_as_json(&self) -> Map<String, Value> {
+        let most_headers = 100;
+        let longest_value = 2000;
+        let mut headers: Map<String, Value> = Map::new();
+
+        for (name, value) in self.headers.iter().take(most_headers) {
+            let value: String = value
+                .to_str()
+                .unwrap_or("(not text)")
+                .chars()
+                .take(longest_value)
+                .collect();
+
+            match headers.get_mut(name.as_str()) {
+                Some(Value::String(existing)) => {
+                    existing.push_str(", ");
+                    existing.push_str(&value);
+                }
+                _ => {
+                    headers.insert(name.as_str().to_string(), value.into());
+                }
+            }
+        }
+
+        headers
     }
 }
 
@@ -265,15 +458,16 @@ thread_local! {
 /// The work being done on this thread, read without ever waiting: this also
 /// runs inside the panic hook.
 pub(crate) fn current_origin() -> Origin {
-    WORK.try_with(|work| {
-        let work = work.try_borrow().ok()?;
-        let innermost = work.last()?.try_lock().ok()?;
+    innermost_work()
+        .and_then(|work| Some(work.try_lock().ok()?.origin()))
+        .unwrap_or_default()
+}
 
-        Some(innermost.origin())
-    })
-    .ok()
-    .flatten()
-    .unwrap_or_default()
+/// The innermost request, job, task or command this thread is working on.
+fn innermost_work() -> Option<Arc<Mutex<Work>>> {
+    WORK.try_with(|work| work.try_borrow().ok()?.last().cloned())
+        .ok()
+        .flatten()
 }
 
 /// What a framework span says about the work it runs.
@@ -281,6 +475,8 @@ pub(crate) fn current_origin() -> Origin {
 struct Work {
     kind: WorkKind,
     fields: Map<String, Value>,
+    /// What the SDK's middleware saw of the request, once it ran.
+    request: Option<RequestDetails>,
 }
 
 #[derive(Debug, Default, Clone, Copy)]
@@ -307,6 +503,13 @@ impl Work {
                 method: self.text("method"),
                 path: self.text("path"),
                 route: self.text("route"),
+                url: self.request.as_ref().map(|request| request.url.clone()),
+                ip: self.request.as_ref().map(|request| request.ip.clone()),
+                headers: self
+                    .request
+                    .as_ref()
+                    .map(RequestDetails::headers_as_json)
+                    .unwrap_or_default(),
             },
             WorkKind::Job => Origin::Job {
                 id: self.text("id"),
@@ -374,6 +577,7 @@ where
         let mut work = Work {
             kind,
             fields: Map::new(),
+            request: None,
         };
         attributes.record(&mut work);
 
@@ -486,6 +690,10 @@ mod tests {
                         method: Some("POST".to_string()),
                         path: Some("/orders/42/ship".to_string()),
                         route: Some("/orders/{order}/ship".to_string()),
+                        // Only the middleware knows these, and none ran here.
+                        url: None,
+                        ip: None,
+                        headers: Map::new(),
                     }
                 );
 

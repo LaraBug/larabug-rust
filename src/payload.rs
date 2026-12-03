@@ -41,6 +41,17 @@ const FRAME_LINES: u32 = 5;
 /// and line. The PHP SDK's default.
 const MAX_FRAMES_WITH_CODE: usize = 20;
 
+/// The largest body that is posted. Servers in front of LaraBug commonly
+/// refuse a body over one megabyte, and a report has no use for half of that.
+const MAX_BODY_SIZE: usize = 500_000;
+
+/// How many frames are kept when a report is still too large without its
+/// source code.
+const FRAMES_KEPT_WHEN_TOO_LARGE: usize = 30;
+
+/// How far down the stack the frame of the exact location is looked for.
+const LOCATION_SEARCH_DEPTH: usize = 25;
+
 /// Source files larger than this are not read for their lines.
 const MAX_SOURCE_FILE_SIZE: u64 = 2 * 1024 * 1024;
 
@@ -67,14 +78,14 @@ pub(crate) fn build(mut captured: Captured, settings: &Settings) -> Value {
         .unwrap_or_default();
 
     let (method, url) = match &captured.origin {
-        Origin::Request { method, path, .. } => (method.clone(), path.clone()),
+        Origin::Request { method, .. } => (method.clone(), request_url(&captured.origin)),
         _ => (None, None),
     };
 
     let message = message(&captured);
     let class = truncate(&captured.class, MAX_CLASS_LENGTH);
 
-    json!({
+    let payload = json!({
         "project": settings.project_key,
         "additional": [],
         "occurred_at": captured.occurred_at.duration_since(UNIX_EPOCH).map(|time| time.as_secs_f64()).ok(),
@@ -97,25 +108,101 @@ pub(crate) fn build(mut captured: Captured, settings: &Settings) -> Value {
             "custom_data": custom_data(&captured),
         },
         "user": captured.user,
-    })
+    });
+
+    within_the_size_limit(payload)
 }
 
-/// The frames of the stack trace, led by the exact location when it is known
-/// and the stack trace does not already start there.
+/// The request's URL as it is safe to send: the whole URL when the SDK's
+/// middleware saw the request, otherwise its path, with secret route
+/// parameters and secret query parameters masked.
+fn request_url(origin: &Origin) -> Option<String> {
+    let Origin::Request {
+        path, route, url, ..
+    } = origin
+    else {
+        return None;
+    };
+
+    let path = path.as_deref()?;
+    let safe_path = match route {
+        Some(route) => mask::mask_route_parameters(path, route),
+        None => path.to_string(),
+    };
+
+    let url = match url {
+        Some(url) => url.replacen(path, &safe_path, 1),
+        None => safe_path,
+    };
+
+    Some(mask::mask_query(&url))
+}
+
+/// The payload, made smaller when it is larger than a server takes in one
+/// request. What goes first is what costs the most and matters the least:
+/// the source code, then the deep end of the stack, then the application's
+/// context values.
+fn within_the_size_limit(mut payload: Value) -> Value {
+    let too_large = |payload: &Value| payload.to_string().len() > MAX_BODY_SIZE;
+
+    if !too_large(&payload) {
+        return payload;
+    }
+
+    let exception = &mut payload["exception"];
+    exception["executor"] = json!([]);
+    if let Some(frames) = exception["frames"].as_array_mut() {
+        for frame in frames.iter_mut() {
+            frame["code"] = json!([]);
+        }
+    }
+
+    if too_large(&payload) {
+        let exception = &mut payload["exception"];
+        if let Some(frames) = exception["frames"].as_array_mut() {
+            frames.truncate(FRAMES_KEPT_WHEN_TOO_LARGE);
+        }
+        let error = exception["error"].as_str().unwrap_or_default();
+        let shorter: Vec<&str> = error.lines().take(FRAMES_KEPT_WHEN_TOO_LARGE).collect();
+        exception["error"] = shorter.join("\n").into();
+    }
+
+    if too_large(&payload) {
+        payload["exception"]["custom_data"]["context"] = json!({ "_truncated": true });
+        payload["exception"]["storage"] = json!({});
+        payload["user"] = Value::Null;
+    }
+
+    payload
+}
+
+/// The frames of the stack trace, starting at the exact location when it is
+/// known.
+///
+/// Between the code that failed and the code that took the stack trace there
+/// are helpers that say nothing: `Option::unwrap`, the indexing of a slice,
+/// the conversion of an error. So the stack starts at the frame of the exact
+/// location. When no frame is there (an optimized build may have inlined it),
+/// the location leads the stack as a frame of its own, without a function.
 fn frames(captured: &Captured, trace: Option<String>) -> Vec<Frame> {
     let mut frames = trace
         .map(|text| backtrace::parse(&text))
         .unwrap_or_default();
 
-    if let Some(location) = &captured.location {
-        let already_first = frames.first().is_some_and(|frame| {
-            frame.line == Some(location.line)
-                && frame.file.as_deref() == Some(&*backtrace::display_path(&location.file))
-        });
+    let Some(location) = &captured.location else {
+        return frames;
+    };
 
-        if !already_first {
-            frames.insert(0, location_frame(location));
+    let file = backtrace::display_path(&location.file);
+    let at_the_location = frames.iter().take(LOCATION_SEARCH_DEPTH).position(|frame| {
+        frame.line == Some(location.line) && frame.file.as_deref() == Some(&*file)
+    });
+
+    match at_the_location {
+        Some(position) => {
+            frames.drain(..position);
         }
+        None => frames.insert(0, location_frame(location)),
     }
 
     frames
@@ -220,7 +307,8 @@ fn frames_as_json(frames: &[Frame], sources: &mut Sources) -> Vec<Value> {
         .collect()
 }
 
-/// Facts about the process, where the PHP SDK puts the server's.
+/// Facts about the process and, for a request, its headers, in the place
+/// the PHP SDK puts the server's variables and the request's headers.
 fn storage(captured: &Captured) -> Value {
     let mut runtime = Map::new();
     runtime.insert(
@@ -234,7 +322,19 @@ fn storage(captured: &Captured) -> Value {
         runtime.insert("THREAD".into(), thread.clone().into());
     }
 
-    json!({ "RUNTIME": runtime })
+    let mut storage = Map::new();
+    storage.insert("RUNTIME".into(), Value::Object(runtime));
+
+    if let Origin::Request { headers, .. } = &captured.origin
+        && !headers.is_empty()
+    {
+        storage.insert(
+            "HEADERS".into(),
+            mask::mask_value(Value::Object(headers.clone())),
+        );
+    }
+
+    Value::Object(storage)
 }
 
 /// What the error came from, the errors that caused it, and the values the
@@ -249,10 +349,17 @@ fn custom_data(captured: &Captured) -> Value {
             method,
             path,
             route,
+            ip,
+            ..
         } => {
+            let path = match (path, route) {
+                (Some(path), Some(route)) => Some(mask::mask_route_parameters(path, route)),
+                _ => path.clone(),
+            };
+
             data.insert(
                 "request".into(),
-                json!({ "id": id, "method": method, "path": path, "route": route }),
+                json!({ "id": id, "method": method, "path": path, "route": route, "ip": ip }),
             );
         }
         Origin::Job {
@@ -450,6 +557,9 @@ mod tests {
             method: Some("POST".to_string()),
             path: Some("/orders/42/ship".to_string()),
             route: Some("/orders/{order}/ship".to_string()),
+            url: None,
+            ip: None,
+            headers: Map::new(),
         };
 
         let payload = build(captured, &settings());
@@ -482,6 +592,97 @@ mod tests {
             "podcasts.process"
         );
         assert_eq!(payload["exception"]["custom_data"]["job"]["attempt"], 3);
+    }
+
+    #[test]
+    fn sends_the_request_with_its_secrets_masked() {
+        let mut captured = captured();
+        let mut headers = Map::new();
+        headers.insert("authorization".to_string(), json!("Bearer abc123"));
+        headers.insert("cookie".to_string(), json!("session=abc"));
+        headers.insert("user-agent".to_string(), json!("curl/8.7.1"));
+        captured.origin = Origin::Request {
+            id: Some("4bf92f".to_string()),
+            method: Some("GET".to_string()),
+            path: Some("/reset-password/8f2c".to_string()),
+            route: Some("/reset-password/{token}".to_string()),
+            url: Some("https://shop.test/reset-password/8f2c?email=a@b.test&page=2".to_string()),
+            ip: Some("203.0.113.9".to_string()),
+            headers,
+        };
+
+        let payload = build(captured, &settings());
+        let exception = &payload["exception"];
+
+        assert_eq!(
+            exception["fullUrl"],
+            "https://shop.test/reset-password/***?email=***&page=2"
+        );
+        assert_eq!(
+            exception["custom_data"]["request"]["path"],
+            "/reset-password/***"
+        );
+        assert_eq!(exception["custom_data"]["request"]["ip"], "203.0.113.9");
+        assert_eq!(
+            exception["storage"]["HEADERS"],
+            json!({ "authorization": "***", "cookie": "***", "user-agent": "curl/8.7.1" })
+        );
+        assert!(!payload.to_string().contains("8f2c"));
+        assert!(!payload.to_string().contains("abc123"));
+    }
+
+    #[test]
+    fn starts_the_stack_at_the_exact_location() {
+        // What a panic's stack looks like: helpers of the standard library
+        // that are not machinery by name, then the code that panicked.
+        let trace = "   0: <usize as core::slice::index::SliceIndex<[T]>>::index
+             at /somewhere/else/index.rs:238:10
+   1: app::reports::monthly
+             at ./src/reports.rs:34:9
+   2: app::main
+             at ./src/main.rs:9:5
+";
+        let mut captured = captured();
+        captured.location = Some(Location {
+            file: "src/reports.rs".to_string(),
+            line: 34,
+            column: Some(9),
+        });
+        captured.trace = Trace::Deferred(Box::new(move || Some(trace.to_string())));
+
+        let payload = build(captured, &settings());
+        let frames = payload["exception"]["frames"].as_array().unwrap();
+
+        assert_eq!(frames.len(), 2);
+        assert_eq!(frames[0]["function"], "app::reports::monthly");
+        assert_eq!(frames[0]["line"], 34);
+    }
+
+    #[test]
+    fn makes_a_report_smaller_when_it_is_too_large_to_post() {
+        let mut captured = captured();
+        captured.location = Some(Location {
+            file: "src/payload.rs".to_string(),
+            line: 3,
+            column: None,
+        });
+        captured
+            .context
+            .insert("dump".to_string(), json!("x".repeat(MAX_BODY_SIZE)));
+
+        let payload = build(captured, &settings());
+
+        assert!(payload.to_string().len() <= MAX_BODY_SIZE);
+        assert_eq!(
+            payload["exception"]["exception"],
+            "the order can't be shipped"
+        );
+        assert_eq!(payload["exception"]["frames"][0]["line"], 3);
+        assert_eq!(payload["exception"]["frames"][0]["code"], json!([]));
+        assert_eq!(
+            payload["exception"]["custom_data"]["context"],
+            json!({ "_truncated": true })
+        );
     }
 
     #[test]

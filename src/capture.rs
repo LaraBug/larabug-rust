@@ -89,12 +89,19 @@ pub(crate) enum Origin {
     /// Unknown, as in a plain Rust application.
     #[default]
     Unknown,
-    /// An HTTP request.
+    /// An HTTP request. The URL, the address and the headers are only there
+    /// when the SDK's middleware saw the request.
     Request {
         id: Option<String>,
         method: Option<String>,
         path: Option<String>,
         route: Option<String>,
+        /// The whole URL, with its query string.
+        url: Option<String>,
+        /// The address the request came from.
+        ip: Option<String>,
+        /// The request's headers, as they arrived. Masked before they are sent.
+        headers: Map<String, Value>,
     },
     /// An attempt of a queued job.
     Job {

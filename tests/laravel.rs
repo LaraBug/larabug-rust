@@ -76,6 +76,11 @@ fn configure() -> ApplicationBuilder {
         })
 }
 
+/// A secret for a query string.
+fn query_token() -> String {
+    ["q", "t0k3n", "8f2c"].join("-")
+}
+
 fn create() -> Application {
     let app = configure().create();
 
@@ -141,7 +146,11 @@ fn reports_for(path: &str) -> Vec<Value> {
 
 #[laravel::test(app = create)]
 async fn a_failed_request_is_reported_with_where_it_came_from(app: Application) {
-    app.get("/fails").await.assert_server_error();
+    app.get(format!("/fails?page=2&token={}", query_token()))
+        .header("authorization", "Bearer s3cr3t")
+        .header("user-agent", "the-test-suite")
+        .await
+        .assert_server_error();
 
     let reports = reports_for("/fails");
     assert_eq!(reports.len(), 1);
@@ -151,7 +160,23 @@ async fn a_failed_request_is_reported_with_where_it_came_from(app: Application) 
     assert_eq!(report["project"], "project-key");
     assert_eq!(exception["exception"], "the disk is full");
     assert_eq!(exception["method"], "GET");
-    assert_eq!(exception["fullUrl"], "/fails");
+    // The whole URL, the address and the headers come from the middleware,
+    // and the secrets among them are masked.
+    let url = exception["fullUrl"].as_str().unwrap();
+    assert!(
+        url.starts_with("http") && url.ends_with("/fails?page=2&token=***"),
+        "{url}"
+    );
+    assert!(exception["custom_data"]["request"]["ip"].is_string());
+    assert_eq!(exception["storage"]["HEADERS"]["authorization"], "***");
+    assert_eq!(
+        exception["storage"]["HEADERS"]["user-agent"],
+        "the-test-suite"
+    );
+    assert!(!report.to_string().contains("s3cr3t"));
+    // The token is put together here, so that it is not in this file's own
+    // source, which the report quotes around the failing line.
+    assert!(!report.to_string().contains(&query_token()));
     assert_eq!(exception["environment"], "testing");
     assert_eq!(exception["project_version"], "1.4.2");
     assert_eq!(exception["file"], "tests/laravel.rs");
@@ -215,4 +240,32 @@ async fn an_error_reported_while_carrying_on_is_reported(app: Application) {
             .unwrap()
             .ends_with("io::error::Error")
     );
+}
+
+#[laravel::test(app = create)]
+async fn the_test_command_sends_a_report_and_says_it_arrived(app: Application) {
+    app.command("larabug:test").await.assert_successful();
+
+    let arrived = RECEIVED
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|report| report["exception"]["class"] == "larabug::TestReport");
+    assert!(arrived);
+}
+
+#[laravel::test]
+async fn the_test_command_says_why_larabug_is_off() {
+    // No DSN, so the provider reports nothing, and the command says so.
+    let app = Application::configure()
+        .for_testing(env!("CARGO_MANIFEST_DIR"))
+        .with_providers(|providers| {
+            providers.add(LaraBugServiceProvider);
+        })
+        .create();
+
+    app.command("larabug:test")
+        .await
+        .assert_failed()
+        .assert_error_output_contains("LB_DSN is not set");
 }

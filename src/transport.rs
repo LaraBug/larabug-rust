@@ -11,7 +11,12 @@
 //! - The same error (same type, message, file and line) is sent at most once a
 //!   minute, so an error in a hot loop does not send thousands of reports.
 //! - When LaraBug answers 402 (the plan's limit is reached, or the project is
-//!   deactivated), reports are dropped for as long as its `Retry-After` says.
+//!   deactivated) or 429 (too many requests), reports are dropped for as long
+//!   as its `Retry-After` says.
+//!
+//! A report that could not be delivered is not sent again. The PHP SDK does
+//! not retry an error report either, and a retry would hold up the reports
+//! behind it.
 
 use std::cell::Cell;
 use std::collections::HashMap;
@@ -19,7 +24,7 @@ use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 use std::panic::AssertUnwindSafe;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU16, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, SyncSender};
 use std::time::{Duration, Instant};
 
@@ -32,9 +37,13 @@ use crate::payload::{self, Settings};
 const SAME_ERROR_WINDOW: Duration = Duration::from_secs(60);
 
 /// How long to stop sending after a 402 that does not say how long, and the
-/// longest stop a 402 may ask for. The PHP SDK's values.
+/// longest stop an answer may ask for. The PHP SDK's values.
 const DEFAULT_PAUSE: Duration = Duration::from_secs(300);
 const LONGEST_PAUSE: Duration = Duration::from_secs(3600);
+
+/// How long to stop sending after a 429 that does not say how long. The
+/// server's limits are counted per minute.
+const DEFAULT_PAUSE_WHEN_THROTTLED: Duration = Duration::from_secs(60);
 
 thread_local! {
     /// Set on the SDK's own thread, so a panic there is never reported, which
@@ -73,6 +82,8 @@ pub(crate) struct Counters {
     /// Reports that could not be delivered: a timeout, a refused connection,
     /// or an answer other than success.
     pub failed: AtomicU64,
+    /// The status of the last answer, or 0 when the last report got none.
+    pub last_status: AtomicU16,
 }
 
 impl Transport {
@@ -134,7 +145,6 @@ impl Transport {
         }
     }
 
-    #[cfg(test)]
     pub fn counters(&self) -> &Counters {
         &self.counters
     }
@@ -167,8 +177,19 @@ impl Worker {
             // Redirects are not followed: following one would either drop the
             // key or hand it to another host.
             .max_redirects(0)
-            .user_agent(format!("larabug-rust/{}", env!("CARGO_PKG_VERSION")))
-            .build();
+            .user_agent(format!("larabug-rust/{}", env!("CARGO_PKG_VERSION")));
+
+        // With the `platform-certs` feature, certificates are checked against
+        // the operating system's own store rather than the built in list, so a
+        // self hosted LaraBug with a company's own certificate is trusted.
+        #[cfg(feature = "platform-certs")]
+        let config = config.tls_config(
+            ureq::tls::TlsConfig::builder()
+                .root_certs(ureq::tls::RootCerts::PlatformVerifier)
+                .build(),
+        );
+
+        let config = config.build();
 
         Self {
             agent: config.into(),
@@ -250,15 +271,13 @@ impl Worker {
             )
             .header("Content-Type", "application/json")
             .header("Accept", "application/json")
-            .header(
-                "X-LaraBug-Sdk",
-                format!("larabug-rust/{}", env!("CARGO_PKG_VERSION")),
-            )
+            .header("X-LaraBug-Sdk", sdk_identity())
             .send(payload.to_string());
 
         let response = match response {
             Ok(response) => response,
             Err(error) => {
+                self.counters.last_status.store(0, Ordering::Relaxed);
                 self.counters.failed.fetch_add(1, Ordering::Relaxed);
                 crate::debug!("LaraBug could not send a report: {error}");
                 return;
@@ -266,6 +285,7 @@ impl Worker {
         };
 
         let status = response.status().as_u16();
+        self.counters.last_status.store(status, Ordering::Relaxed);
 
         if (200..300).contains(&status) {
             self.counters.sent.fetch_add(1, Ordering::Relaxed);
@@ -275,24 +295,41 @@ impl Worker {
         self.counters.failed.fetch_add(1, Ordering::Relaxed);
         crate::debug!("LaraBug refused a report with status {status}");
 
-        if status == 402 {
-            let retry_after = response
-                .headers()
-                .get("retry-after")
-                .and_then(|value| value.to_str().ok());
+        // 402: the plan's limit is reached. 429: too many requests. Either
+        // way, sending more right now only costs the server and the network.
+        let default_pause = match status {
+            402 => DEFAULT_PAUSE,
+            429 => DEFAULT_PAUSE_WHEN_THROTTLED,
+            _ => return,
+        };
 
-            self.paused_until = Some(Instant::now() + pause_for(retry_after));
-        }
+        let retry_after = response
+            .headers()
+            .get("retry-after")
+            .and_then(|value| value.to_str().ok());
+
+        self.paused_until = Some(Instant::now() + pause_for(retry_after, default_pause));
     }
 }
 
-/// How long to pause for a 402's `Retry-After`: a number of seconds, between
-/// one second and an hour. A date, or nothing, pauses for five minutes, as the
-/// PHP SDK does when it cannot tell.
-fn pause_for(retry_after: Option<&str>) -> Duration {
+/// How long to pause for an answer's `Retry-After`: a number of seconds,
+/// between one second and an hour. A date, or nothing, pauses for the default.
+fn pause_for(retry_after: Option<&str>, default: Duration) -> Duration {
     match retry_after.and_then(|value| value.trim().parse::<u64>().ok()) {
         Some(seconds) => Duration::from_secs(seconds.max(1)).min(LONGEST_PAUSE),
-        None => DEFAULT_PAUSE,
+        None => default,
+    }
+}
+
+/// Which SDK this is, in the form every LaraBug SDK sends: the SDK and its
+/// version first, then what it runs on.
+fn sdk_identity() -> String {
+    let sdk = format!("larabug-rust/{}", env!("CARGO_PKG_VERSION"));
+
+    if cfg!(feature = "laravel") {
+        format!("{sdk} laravel-rust")
+    } else {
+        sdk
     }
 }
 
@@ -535,14 +572,35 @@ mod tests {
     }
 
     #[test]
+    fn pauses_when_the_server_says_too_many_requests() {
+        let (url, received) = server_answering(429, "");
+        let transport = transport_to(url, 10, Duration::from_secs(5));
+
+        transport.enqueue(captured("first"));
+        assert!(transport.flush(Duration::from_secs(5)));
+        transport.enqueue(captured("second"));
+        assert!(transport.flush(Duration::from_secs(5)));
+
+        assert_eq!(received.try_iter().count(), 1);
+        assert_eq!(transport.counters().last_status.load(Ordering::SeqCst), 429);
+        assert_eq!(transport.counters().dropped.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
     fn reads_how_long_to_pause() {
-        assert_eq!(pause_for(Some("120")), Duration::from_secs(120));
-        assert_eq!(pause_for(Some("0")), Duration::from_secs(1));
-        assert_eq!(pause_for(Some("999999")), LONGEST_PAUSE);
         assert_eq!(
-            pause_for(Some("Wed, 21 Oct 2026 07:28:00 GMT")),
+            pause_for(Some("120"), DEFAULT_PAUSE),
+            Duration::from_secs(120)
+        );
+        assert_eq!(pause_for(Some("0"), DEFAULT_PAUSE), Duration::from_secs(1));
+        assert_eq!(pause_for(Some("999999"), DEFAULT_PAUSE), LONGEST_PAUSE);
+        assert_eq!(
+            pause_for(Some("Wed, 21 Oct 2026 07:28:00 GMT"), DEFAULT_PAUSE),
             DEFAULT_PAUSE
         );
-        assert_eq!(pause_for(None), DEFAULT_PAUSE);
+        assert_eq!(
+            pause_for(None, DEFAULT_PAUSE_WHEN_THROTTLED),
+            DEFAULT_PAUSE_WHEN_THROTTLED
+        );
     }
 }
