@@ -4,5 +4,5 @@
 .vscode
 *.log
 .env
-/sample/target
-/sample/storage
+/suite/target
+/suite/storage

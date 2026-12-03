@@ -45,6 +45,46 @@ jobs:
       - name: Run the tests with every feature
         run: cargo test --all-features
 
+      # The documentation is part of the crate: a broken link or example in it
+      # fails here rather than on docs.rs.
+      - name: Build the documentation
+        run: cargo doc --no-deps --all-features
+        env:
+          RUSTDOCFLAGS: -D warnings
+
+      # What `cargo publish` would upload, built from the packed files alone,
+      # so a file missing from the package is found before a release.
+      - name: Check the package
+        run: cargo package --locked
+
+  suite:
+    name: Suite
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Install Rust
+        uses: https://github.com/dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Cache the build
+        uses: https://github.com/Swatinem/rust-cache@v2
+        with:
+          workspaces: suite
+
+      # The suite is a real Laravel Rust application that uses the SDK the way
+      # a customer does. It has to keep building against the SDK beside it.
+      - name: Check formatting
+        run: cargo fmt --all --check
+        working-directory: suite
+
+      - name: Lint
+        run: cargo clippy --all-targets -- -D warnings
+        working-directory: suite
+
   msrv:
     name: Minimum Rust version
     runs-on: ubuntu-latest

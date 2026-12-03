@@ -4,6 +4,8 @@ The question was whether an error and a panic in a Laravel Rust application can 
 
 Written on 2 December 2026 against `laravel-rust` 0.1.4, one day into its beta.
 
+This is the spike's report, kept as it was written. The SDK has moved on since: see `CHANGELOG.md` for what the beta does, and `suite/` for the application that tests it, which grew out of the sample described below.
+
 ## What works
 
 A Laravel Rust application registers one provider and sets `LB_DSN`:
@@ -40,7 +42,7 @@ It also keeps two habits of the PHP SDK. The same error (type, message, file and
 
 The local LaraBug in `~/Development/larabug-app` was already running (MySQL, Redis and ClickHouse, served by Valet). I registered an account through its panel, verified it with the link from the mail log, created an application called "Laravel Rust sample" and took its DSN. The sample posted to the same application served by `php artisan serve` on port 8765, because the SDK does not trust Valet's local certificate. Nothing in that repository changed, and nothing went to www.larabug.com.
 
-The sample under `sample/` has a route that returns an error, a route that panics, a route that queues a job that fails, and a scheduled task that fails every minute. One request to each route, one `queue:work --stop-when-empty` and one `schedule:run` produced exactly four issues:
+The sample (then under `sample/`, now the suite under `suite/`) had a route that returns an error, a route that panics, a route that queues a job that fails, and a scheduled task that fails every minute. One request to each route, one `queue:work --stop-when-empty` and one `schedule:run` produced exactly four issues:
 
 ![The four issues in the panel](docs/spike/issues.png)
 
