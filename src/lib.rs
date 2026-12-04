@@ -50,6 +50,8 @@ mod dsn;
 mod mask;
 mod panic;
 mod payload;
+#[cfg(feature = "laravel")]
+mod telemetry;
 mod transport;
 
 #[cfg(feature = "laravel")]

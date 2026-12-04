@@ -132,6 +132,7 @@ where
         user,
         thread: current_thread_name(),
         occurred_at: SystemTime::now(),
+        trace_id: current_trace_id(),
     });
 }
 
@@ -173,6 +174,7 @@ pub(crate) fn report_panic(info: &PanicHookInfo<'_>) {
         user: None,
         thread: current_thread_name(),
         occurred_at: SystemTime::now(),
+        trace_id: current_trace_id(),
     });
 
     // Usually the report is sent in the background while the application
@@ -239,6 +241,7 @@ pub(crate) fn send_test_report(wait: Duration) -> TestOutcome {
         user: None,
         thread: current_thread_name(),
         occurred_at: now,
+        trace_id: None,
     });
 
     if !queued {
@@ -310,6 +313,16 @@ pub(crate) fn current_origin() -> Origin {
     Origin::Unknown
 }
 
+/// The trace of the work being done on this thread, as far as the SDK can
+/// tell.
+pub(crate) fn current_trace_id() -> Option<String> {
+    #[cfg(feature = "laravel")]
+    return crate::laravel::current_trace_id();
+
+    #[cfg(not(feature = "laravel"))]
+    None
+}
+
 /// The values the application attached to the work at hand, and the user,
 /// as far as the SDK can tell.
 pub(crate) fn current_context() -> (Map<String, Value>, Option<Value>) {
@@ -325,7 +338,7 @@ pub(crate) fn current_thread_name() -> Option<String> {
 }
 
 /// The machine's name. Read once, when the SDK starts.
-fn host_name() -> String {
+pub(crate) fn host_name() -> String {
     let from_environment = ["HOSTNAME", "COMPUTERNAME"].iter().find_map(|name| {
         std::env::var(name)
             .ok()

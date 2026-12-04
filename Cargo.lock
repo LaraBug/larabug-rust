@@ -1431,6 +1431,8 @@ name = "larabug"
 version = "0.1.0-beta.1"
 dependencies = [
  "laravel-rust",
+ "md-5",
+ "regex",
  "serde_json",
  "tracing",
  "tracing-subscriber",

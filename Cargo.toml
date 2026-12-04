@@ -22,7 +22,7 @@ missing_debug_implementations = "warn"
 default = []
 # The service provider for Laravel Rust. Off by default, so a plain Rust
 # application never compiles a web framework.
-laravel = ["dep:laravel-rust", "dep:tracing", "dep:tracing-subscriber"]
+laravel = ["dep:laravel-rust", "dep:tracing", "dep:tracing-subscriber", "dep:regex", "dep:md-5"]
 # Check certificates against the operating system's store instead of the built
 # in list of public authorities. For a self hosted LaraBug whose certificate
 # comes from a company's own authority.
@@ -40,6 +40,10 @@ ureq = { version = "3.1", default-features = false, features = ["rustls"] }
 laravel-rust = { version = "0.1.4", default-features = false, optional = true }
 tracing = { version = "0.1", optional = true }
 tracing-subscriber = { version = "0.3", default-features = false, features = ["registry", "std"], optional = true }
+# Telemetry: the PHP SDK's statement normalisation and its md5 grouping hash.
+# Both are already in a Laravel Rust application's dependency tree.
+regex = { version = "1", default-features = false, features = ["std", "unicode-perl"], optional = true }
+md-5 = { version = "0.11", optional = true }
 
 # Runs only with `--features laravel` (or `--all-features`), so the default
 # test run never compiles the framework.

@@ -35,6 +35,7 @@
 //! | `LB_ENVIRONMENTS` | The environments (`APP_ENV`) to report in, comma separated. | `production` |
 //! | `LB_RELEASE` | The application's version, shown with each report. | none |
 //! | `LB_CAPTURE_PANICS` | Whether the SDK installs its panic hook. | `true` |
+//! | `LB_TELEMETRY` | Whether requests, with their queries, cache calls and outgoing requests, are sent as telemetry. | `false` |
 //!
 //! To keep an error type out of LaraBug, use the framework's own
 //! `errors.dont_report::<E>()`, which keeps it from every reporter.
@@ -88,12 +89,14 @@ use laravel::http::{HeaderMap, Next, Request, Response, middleware};
 use serde_json::{Map, Value};
 use tracing::field::{Field, Visit};
 use tracing::span::{Attributes, Id, Record};
+use tracing_subscriber::filter::filter_fn;
 use tracing_subscriber::layer::{Context as LayerContext, Layer};
 use tracing_subscriber::registry::LookupSpan;
 
 use crate::Dsn;
 use crate::capture::{Captured, Location, Origin, Trace};
 use crate::client::{self, TestOutcome};
+use crate::telemetry::{self, TraceId};
 
 /// Registers LaraBug with a Laravel Rust application. See the [module](self).
 #[derive(Debug)]
@@ -120,6 +123,9 @@ pub struct LaraBugConfig {
     /// by default. Without the hook, a panic the framework catches is still
     /// reported, with its file and line but without its stack.
     pub capture_panics: bool,
+    /// Whether requests are sent as telemetry, from `LB_TELEMETRY`. Off by
+    /// default while LaraBug's side of it is a spike.
+    pub telemetry: bool,
     /// Whether `LB_DSN` was set to something that is not a DSN, so the
     /// provider can say so once the log is there to say it in.
     invalid_dsn: bool,
@@ -149,6 +155,7 @@ impl ServiceProvider for LaraBugServiceProvider {
             environments,
             release: env.get::<String>("LB_RELEASE"),
             capture_panics: env.get::<bool>("LB_CAPTURE_PANICS").unwrap_or(true),
+            telemetry: env.get::<bool>("LB_TELEMETRY").unwrap_or(false),
         });
     }
 
@@ -168,6 +175,18 @@ impl ServiceProvider for LaraBugServiceProvider {
             return;
         }
 
+        let batch_settings = telemetry::BatchSettings {
+            url: dsn.server().to_string(),
+            login_key: dsn.login_key().to_string(),
+            project_key: dsn.project_key().to_string(),
+            environment: environment.clone(),
+            release: settings.release.clone(),
+            host: client::host_name(),
+            batch_size: 100,
+            interval: Duration::from_secs(5),
+            queue_size: 10_000,
+        };
+
         let mut config = crate::Config::new(dsn);
         config.environment = environment;
         config.release = settings.release;
@@ -180,7 +199,24 @@ impl ServiceProvider for LaraBugServiceProvider {
         // catches.
         client::start(config);
 
-        app.logging().layer(WorkLayer);
+        // Only the framework's spans, at the levels it opens them at. Without
+        // a filter a layer asks for every span and event of every library at
+        // every level, and `tracing` then builds each of them for nothing.
+        app.logging()
+            .layer(WorkLayer.with_filter(filter_fn(|metadata| {
+                metadata.is_span() && metadata.target().starts_with("laravel")
+            })));
+
+        if settings.telemetry {
+            app.logging()
+                .layer(
+                    telemetry::start(batch_settings).with_filter(filter_fn(|metadata| {
+                        metadata.is_span()
+                            && metadata.target().starts_with("laravel")
+                            && *metadata.level() <= tracing::Level::DEBUG
+                    })),
+                );
+        }
         app.errors().report_all(report);
         app.middleware().append(record_request);
 
@@ -413,6 +449,7 @@ fn report(error: &laravel::Error) {
         user,
         thread: client::current_thread_name(),
         occurred_at: SystemTime::now(),
+        trace_id: current_trace_id(),
     });
 }
 
@@ -465,6 +502,13 @@ pub(crate) fn current_origin() -> Origin {
         .unwrap_or_default()
 }
 
+/// The trace of the work this thread is working on, read without waiting.
+pub(crate) fn current_trace_id() -> Option<String> {
+    innermost_work()
+        .and_then(|work| Some(work.try_lock().ok()?.trace_id.clone()))
+        .filter(|trace_id| !trace_id.is_empty())
+}
+
 /// The innermost request, job, task or command this thread is working on.
 fn innermost_work() -> Option<Arc<Mutex<Work>>> {
     WORK.try_with(|work| work.try_borrow().ok()?.last().cloned())
@@ -476,6 +520,9 @@ fn innermost_work() -> Option<Arc<Mutex<Work>>> {
 #[derive(Debug, Default)]
 struct Work {
     kind: WorkKind,
+    /// The trace this work belongs to: its own, or the one of the work it
+    /// runs inside, such as the scheduled task a command was started by.
+    trace_id: String,
     fields: Map<String, Value>,
     /// What the SDK's middleware saw of the request, once it ran.
     request: Option<RequestDetails>,
@@ -576,16 +623,27 @@ where
             _ => return,
         };
 
+        let Some(span) = context.span(id) else {
+            return;
+        };
+
+        let trace_id = span
+            .scope()
+            .skip(1)
+            .find_map(|ancestor| ancestor.extensions().get::<TraceId>().cloned())
+            .map_or_else(telemetry::new_trace_id, |trace| trace.0);
+
         let mut work = Work {
             kind,
+            trace_id: trace_id.clone(),
             fields: Map::new(),
             request: None,
         };
         attributes.record(&mut work);
 
-        if let Some(span) = context.span(id) {
-            span.extensions_mut().insert(Arc::new(Mutex::new(work)));
-        }
+        let mut extensions = span.extensions_mut();
+        extensions.insert(TraceId(trace_id));
+        extensions.insert(Arc::new(Mutex::new(work)));
     }
 
     /// The route is only known once the router has matched the request, so

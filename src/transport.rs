@@ -378,6 +378,7 @@ mod tests {
             user: None,
             thread: None,
             occurred_at: SystemTime::now(),
+            trace_id: None,
         }
     }
 
