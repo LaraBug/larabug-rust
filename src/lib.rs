@@ -22,6 +22,16 @@
 //! }
 //! ```
 //!
+//! To have LaraBug check the application's dependencies for known
+//! vulnerabilities, build its `Cargo.lock` into the binary:
+//!
+//! ```no_run
+//! let _larabug = larabug::Config::from_env().map(|mut config| {
+//!     config.cargo_lock = Some(larabug::cargo_lock!());
+//!     larabug::init(config)
+//! });
+//! ```
+//!
 //! A Laravel Rust application registers the service provider instead, behind
 //! the `laravel` feature. See [`laravel`].
 
@@ -47,11 +57,13 @@ mod capture;
 mod client;
 mod config;
 mod dsn;
+mod lockfile;
 mod mask;
 mod panic;
 mod payload;
 #[cfg(feature = "laravel")]
 mod telemetry;
+mod scan;
 mod transport;
 
 #[cfg(feature = "laravel")]
@@ -61,6 +73,7 @@ use std::time::Duration;
 
 pub use config::Config;
 pub use dsn::{Dsn, DsnError};
+pub use scan::{CargoLock, CveScan};
 
 /// Starts the SDK: the background thread that sends reports, and the panic
 /// hook (unless [`Config::capture_panics`] is off).

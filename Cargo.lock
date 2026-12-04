@@ -1433,6 +1433,7 @@ dependencies = [
  "laravel-rust",
  "md-5",
  "regex",
+ "ring",
  "serde_json",
  "tracing",
  "tracing-subscriber",
