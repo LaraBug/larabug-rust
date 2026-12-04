@@ -1,13 +1,133 @@
 # LaraBug for Rust
 
-The LaraBug SDK for Rust applications, with first class support for [Laravel Rust](https://laravel.com/rust). It reports errors and panics to [LaraBug](https://www.larabug.com) as issues, and later the requests, queries, jobs and scheduled tasks around them.
+The LaraBug SDK for Rust applications, with first class support for [Laravel Rust](https://laravel.com/rust). It reports errors and panics to [LaraBug](https://www.larabug.com) as issues.
 
-This repository is private while the SDK is being built. Nothing here is published to crates.io yet, and the API will change.
+This is a beta, and it reports errors only. Requests, queries, jobs and scheduled tasks as telemetry come later. `CHANGELOG.md` lists what each version does.
 
-## Status
+While it is in beta, LaraBug accepts reports from this SDK only for accounts that have Rust enabled. For any other account `larabug:test` says so, and nothing is stored.
 
-1. `Dsn` parses the same DSN the PHP SDK uses (`LB_DSN`), so one project key works for both.
-2. Everything else is the work of the spike: capturing an error and a panic, sending them without blocking the application, and the provider for Laravel Rust.
+## Laravel Rust
+
+Add the crate with its `laravel` feature:
+
+```
+cargo add larabug --features laravel
+```
+
+Register the provider in `src/app.rs`:
+
+```rust
+Application::configure()
+    .with_providers(|providers| {
+        providers.add(larabug::laravel::LaraBugServiceProvider);
+    })
+```
+
+Set the DSN of your LaraBug application in `.env`. It is the same DSN the PHP SDK uses:
+
+```ini
+LB_DSN=https://login-key:project-key@www.larabug.com/api/log
+```
+
+Then check the setup. The command sends a test report and says whether LaraBug accepted it, or why not:
+
+```
+laravel larabug:test
+```
+
+From then on every failure the framework reports arrives in LaraBug: an error a handler returns with a `5xx` status, a panic, a queued job that failed for good, a scheduled task or a command that failed, and anything passed to `laravel::report`. Each says what it came from: the request with its URL, route and headers, the job with its queue and attempt, the task, or the command.
+
+### Settings
+
+| Variable | What it sets | Default |
+| --- | --- | --- |
+| `LB_DSN` | Where to report. Nothing is reported without it. | none |
+| `LB_ENVIRONMENTS` | The environments (`APP_ENV`) to report in, comma separated. | `production` |
+| `LB_RELEASE` | Your application's version, shown with each report. | none |
+| `LB_CAPTURE_PANICS` | Whether the SDK installs its panic hook. | `true` |
+
+Like the PHP SDK, it only reports in the environments you list. To see reports from your own machine, add `local` to `LB_ENVIRONMENTS`.
+
+To keep an error type out of LaraBug, use the framework's own `errors.dont_report::<E>()`.
+
+### The user
+
+Laravel Rust does not tell a package who is signed in. Add the user to the context in a middleware of your `web` group, and the SDK sends it with each report:
+
+```rust
+#[middleware]
+pub async fn identify_user(auth: Auth<User>, request: Request, next: Next) -> laravel::Result<Response> {
+    if let Some(user) = auth.user().await? {
+        laravel::context::add("user", serde_json::json!({ "id": user.id, "email": user.email }));
+    }
+
+    Ok(next.run(request).await)
+}
+```
+
+Other values you add with `laravel::context::add` arrive under the report's custom context.
+
+### Panics
+
+Laravel Rust catches a panic in a handler, a job or a task and reports it as an error, but by then the stack of where it happened is gone. So the SDK installs a panic hook that reports the panic with its stack, and skips the copy the framework reports a moment later. With `LB_CAPTURE_PANICS=false` the hook is not installed, and a panic arrives with its file and line only.
+
+## A plain Rust program
+
+```
+cargo add larabug
+```
+
+```rust
+fn main() {
+    let _larabug = larabug::Config::from_env().map(larabug::init);
+
+    if let Err(error) = std::fs::read_to_string("settings.toml") {
+        larabug::report(&error);
+    }
+}
+```
+
+`Config::from_env` reads `LB_DSN`, and `APP_ENV` and `LB_RELEASE` when they are set. Panics are reported too. Keep the guard that `init` returns for as long as the program runs. Dropping it waits up to two seconds for reports still in the queue. `examples/plain.rs` is a complete program.
+
+## Release builds
+
+A release build has no debug info by default. A report then has no file or line for anything but a panic, and a panic has no stack. Add this to your application's `Cargo.toml` to keep them:
+
+```toml
+[profile.release]
+debug = "limited"
+```
+
+It made a small binary 13 % larger. Reports then have files, lines and full function names, like a debug build.
+
+## What it does to your application
+
+1. Reporting never waits. A report goes into a queue of 100 in memory, and a thread of the SDK's own sends it with a five second timeout. When the queue is full, the report is dropped. When LaraBug is down, your application does not notice.
+2. After setup, nothing in the SDK returns an error or panics. Its own failures are logged at `debug` level under the `larabug` target.
+3. The same error is sent at most once a minute. When LaraBug answers that your plan's limit is reached, or that there are too many requests, the SDK stops sending for as long as it is asked to.
+4. There is one exception to "never waits". A panic on the main thread, or any panic in a program built with `panic = "abort"`, ends the program. The panic hook then waits up to two seconds for its report to go out.
+
+## What is masked
+
+Before a report leaves your application:
+
+1. The values of headers, context values, query parameters and route parameters whose name looks like a secret become `***`. The names are the PHP SDK's list (`*password*`, `*token*`, `*auth*`, `*secret*`, `*name*`, `*email*` and the rest), plus `cookie`, `set-cookie` and API keys.
+2. In an error's message and its causes: the password in a URL, a bearer token, and the value of a secret written as `key=value`.
+
+A report also quotes a few lines of source around each frame when the source is on the machine. In production it usually is not. Anything written in that source is sent as it is.
+
+## Cargo features
+
+| Feature | What it adds |
+| --- | --- |
+| `laravel` | The service provider for Laravel Rust. Needs Rust 1.99, like the framework. |
+| `platform-certs` | Checks certificates against the operating system's store instead of the built in list. For a self hosted LaraBug with a certificate from your own authority. |
+
+Without features the crate needs Rust 1.88, and compiles no web framework.
+
+## The suite
+
+[larabug-suite-rust](https://github.com/LaraBug/larabug-suite-rust) is a Laravel Rust application that fires every kind of failure at a LaraBug install and checks what arrived. It is the Rust counterpart of `larabug-suite`, and builds against this repository.
 
 ## Tests
 
@@ -17,7 +137,9 @@ To run them locally:
 
 ```
 cargo fmt --all --check
+cargo clippy --all-targets -- -D warnings
 cargo clippy --all-targets --all-features -- -D warnings
+cargo test
 cargo test --all-features
 ```
 

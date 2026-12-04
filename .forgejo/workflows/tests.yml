@@ -23,11 +23,53 @@ jobs:
         with:
           components: rustfmt, clippy
 
+      # Keeps the compiled dependencies between runs. Laravel Rust is most of
+      # a run's time, so without it every run builds the framework again.
+      - name: Cache the build
+        uses: https://github.com/Swatinem/rust-cache@v2
+
       - name: Check formatting
         run: cargo fmt --all --check
 
-      - name: Lint
+      # Without features first: a plain Rust application must build and pass
+      # without the framework, and the warnings differ between the two.
+      - name: Lint without features
+        run: cargo clippy --all-targets -- -D warnings
+
+      - name: Lint with every feature
         run: cargo clippy --all-targets --all-features -- -D warnings
 
-      - name: Run tests
+      - name: Run the tests without features
+        run: cargo test
+
+      - name: Run the tests with every feature
         run: cargo test --all-features
+
+      # The documentation is part of the crate: a broken link or example in it
+      # fails here rather than on docs.rs.
+      - name: Build the documentation
+        run: cargo doc --no-deps --all-features
+        env:
+          RUSTDOCFLAGS: -D warnings
+
+      # What `cargo publish` would upload, built from the packed files alone,
+      # so a file missing from the package is found before a release.
+      - name: Check the package
+        run: cargo package --locked
+
+  msrv:
+    name: Minimum Rust version
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      # The rust-version in Cargo.toml. The laravel feature needs Rust 1.99,
+      # which the framework declares itself, so only the default features are
+      # checked against it.
+      - name: Install Rust 1.88
+        uses: https://github.com/dtolnay/rust-toolchain@1.88
+
+      - name: Build and test without features
+        run: cargo test
