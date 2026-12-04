@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+1. Your dependencies, for LaraBug to check for known vulnerabilities. `larabug::cargo_lock!()` builds the application's `Cargo.lock` into its binary, a workspace's too, and the SDK sends the name, version and source of each package from its own thread: once at start and once a day, only from a release build outside the `local` environment. Your own crates go without a source, so LaraBug does not look them up, and credentials in git and registry URLs are removed. It honours LaraBug's answers: an unchanged lockfile, a plan without CVE scanning and a refusal each hold it off for a day. `LB_CVE_ENABLED` (or `Config::cve_scan`) turns it off, or on for every build.
+2. The `larabug:scan` command, which sends the dependencies right away and says what LaraBug made of them.
+
+Known limits:
+
+1. It needs a LaraBug that takes `cargo_lock` in a `cve_scan`. An older one answers 422, which the SDK takes as its answer for the day.
+2. The Rust version the application was built with (`rust_version`) is not sent.
+
 ## 0.1.0-beta.1
 
 The first beta. Errors only.
