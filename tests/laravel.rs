@@ -269,3 +269,85 @@ async fn the_test_command_says_why_larabug_is_off() {
         .assert_failed()
         .assert_error_output_contains("LB_DSN is not set");
 }
+
+/// The scans the stand-in received, once the queue has been sent.
+fn scans_received() -> Vec<Value> {
+    assert!(
+        larabug::flush(Duration::from_secs(5)),
+        "the queue was not sent in time"
+    );
+
+    RECEIVED
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|report| report["type"] == "cve_scan")
+        .cloned()
+        .collect()
+}
+
+#[laravel::test(app = create)]
+async fn the_scan_command_sends_a_lockfile_from_disk(app: Application) {
+    app.command("larabug:scan --lock tests/lockfiles/single-v3.lock")
+        .await
+        .assert_successful()
+        .assert_output_contains("Sending 2 packages");
+
+    let scans = scans_received();
+    let scan = scans
+        .iter()
+        .find(|scan| scan["cargo_lock"]["packages"].as_array().unwrap().len() == 2)
+        .expect("the scan arrived");
+
+    assert_eq!(scan["project"], "project-key");
+    assert_eq!(scan["cargo_lock"]["lockfile"], "Cargo.lock");
+    assert_eq!(scan["cargo_lock"]["environment"], "testing");
+    assert_eq!(
+        scan["cargo_lock"]["packages"][1],
+        serde_json::json!({ "name": "worker", "version": "0.1.0" })
+    );
+}
+
+#[laravel::test]
+async fn the_scan_command_sends_the_lockfile_built_into_the_application() {
+    let app = configure()
+        .with_config(|config, _| {
+            config
+                .section_mut::<larabug::laravel::LaraBugConfig>()
+                .cargo_lock = Some(larabug::cargo_lock!("tests/lockfiles/workspace-v4.lock"));
+        })
+        .create();
+
+    app.command("larabug:scan")
+        .await
+        .assert_successful()
+        .assert_output_contains("Sending 6 packages");
+
+    assert!(scans_received().iter().any(|scan| {
+        scan["cargo_lock"]["packages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|package| package["version"] == "1.0.15")
+    }));
+}
+
+#[laravel::test]
+async fn the_scan_command_says_when_scanning_is_off() {
+    let app = configure()
+        .with_envs([("LB_CVE_ENABLED", "false")])
+        .create();
+
+    app.command("larabug:scan --lock tests/lockfiles/single-v3.lock")
+        .await
+        .assert_failed()
+        .assert_error_output_contains("LB_CVE_ENABLED=false");
+}
+
+#[laravel::test(app = create)]
+async fn the_scan_command_says_when_there_is_no_lockfile(app: Application) {
+    app.command("larabug:scan --lock tests/lockfiles/missing.lock")
+        .await
+        .assert_failed()
+        .assert_error_output_contains("missing.lock can't be read");
+}

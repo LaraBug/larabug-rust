@@ -27,6 +27,24 @@
 //! To check the setup, run the application's `larabug:test` command. It sends
 //! a test report and says whether LaraBug accepted it.
 //!
+//! # Dependencies
+//!
+//! LaraBug checks the application's dependencies for known vulnerabilities
+//! when it has them. Build the application's `Cargo.lock` into its binary in
+//! `src/app.rs`:
+//!
+//! ```ignore
+//! .with_config(|config, _| {
+//!     config.section_mut::<larabug::laravel::LaraBugConfig>().cargo_lock = Some(larabug::cargo_lock!());
+//! })
+//! ```
+//!
+//! The SDK then sends the packages in it once when the application starts and
+//! once a day while it runs, from its own thread, but only from a release
+//! build outside the `local` environment. `LB_CVE_ENABLED=false` turns it off,
+//! `LB_CVE_ENABLED=true` sends from any build. The `larabug:scan` command
+//! sends them right away and says what LaraBug made of them.
+//!
 //! # Settings
 //!
 //! | Variable | What it sets | Default |
@@ -35,6 +53,7 @@
 //! | `LB_ENVIRONMENTS` | The environments (`APP_ENV`) to report in, comma separated. | `production` |
 //! | `LB_RELEASE` | The application's version, shown with each report. | none |
 //! | `LB_CAPTURE_PANICS` | Whether the SDK installs its panic hook. | `true` |
+//! | `LB_CVE_ENABLED` | Whether the dependencies are sent: `false` never, `true` from any build. | release builds outside `local` |
 //!
 //! To keep an error type out of LaraBug, use the framework's own
 //! `errors.dont_report::<E>()`, which keeps it from every reporter.
@@ -76,6 +95,7 @@
 //! ```
 
 use std::cell::RefCell;
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 
@@ -91,9 +111,10 @@ use tracing::span::{Attributes, Id, Record};
 use tracing_subscriber::layer::{Context as LayerContext, Layer};
 use tracing_subscriber::registry::LookupSpan;
 
-use crate::Dsn;
 use crate::capture::{Captured, Location, Origin, Trace};
 use crate::client::{self, TestOutcome};
+use crate::scan::{self, ScanOutcome};
+use crate::{CargoLock, CveScan, Dsn};
 
 /// Registers LaraBug with a Laravel Rust application. See the [module](self).
 #[derive(Debug)]
@@ -120,6 +141,14 @@ pub struct LaraBugConfig {
     /// by default. Without the hook, a panic the framework catches is still
     /// reported, with its file and line but without its stack.
     pub capture_panics: bool,
+    /// The application's `Cargo.lock`, built into the binary with
+    /// [`cargo_lock!`](crate::cargo_lock) in `with_config`. When it is set,
+    /// the SDK sends the packages in it to LaraBug, which checks them for
+    /// known vulnerabilities. None by default.
+    pub cargo_lock: Option<CargoLock>,
+    /// Whether the packages are sent by themselves, from `LB_CVE_ENABLED`.
+    /// See [`CveScan`].
+    pub cve_scan: CveScan,
     /// Whether `LB_DSN` was set to something that is not a DSN, so the
     /// provider can say so once the log is there to say it in.
     invalid_dsn: bool,
@@ -149,6 +178,8 @@ impl ServiceProvider for LaraBugServiceProvider {
             environments,
             release: env.get::<String>("LB_RELEASE"),
             capture_panics: env.get::<bool>("LB_CAPTURE_PANICS").unwrap_or(true),
+            cargo_lock: None,
+            cve_scan: CveScan::from_setting(env.get::<bool>("LB_CVE_ENABLED")),
         });
     }
 
@@ -156,6 +187,7 @@ impl ServiceProvider for LaraBugServiceProvider {
         // Always there, also when LaraBug is off, since saying why it is off
         // is half of what the command is for.
         app.commands().add::<TestCommand>();
+        app.commands().add::<ScanCommand>();
 
         let settings = app.config().section::<LaraBugConfig>().clone();
         let environment = app.config().app.env.to_string();
@@ -172,6 +204,8 @@ impl ServiceProvider for LaraBugServiceProvider {
         config.environment = environment;
         config.release = settings.release;
         config.capture_panics = settings.capture_panics;
+        config.cargo_lock = settings.cargo_lock;
+        config.cve_scan = settings.cve_scan;
 
         // Starts the queue's thread and, unless it is turned off, the panic
         // hook. The framework
@@ -286,6 +320,127 @@ impl TestCommand {
             }
             TestOutcome::NotRunning => {
                 console.error("LaraBug is not running in this application.");
+                1
+            }
+        }
+    }
+}
+
+/// The `larabug:scan` command.
+///
+/// Send this application's dependencies to LaraBug, to check them for known
+/// vulnerabilities.
+#[derive(Debug, clap::Parser)]
+#[command(name = "larabug:scan")]
+pub struct ScanCommand {
+    /// The Cargo.lock to send. Defaults to the one built into the
+    /// application, or else Cargo.lock in the current directory.
+    #[arg(long, value_name = "PATH")]
+    lock: Option<PathBuf>,
+}
+
+#[laravel::console::command]
+impl ScanCommand {
+    async fn handle(self, console: &mut Console, settings: Section<LaraBugConfig>) -> u8 {
+        if settings.cve_scan == CveScan::Off {
+            console.error("Sending the dependencies is turned off with LB_CVE_ENABLED=false.");
+            return 1;
+        }
+
+        if client::get().is_none() {
+            console
+                .error("LaraBug is not running in this application. Run larabug:test to see why.");
+            return 1;
+        }
+
+        // The one built into the application, which is what it was built
+        // with, unless another is asked for. Without either, the one in the
+        // current directory, as in CI or a deploy script.
+        let lockfile = match (&self.lock, &settings.cargo_lock) {
+            (None, Some(embedded)) => embedded.clone(),
+            (path, _) => {
+                let path = path.clone().unwrap_or_else(|| PathBuf::from("Cargo.lock"));
+
+                match CargoLock::read(&path) {
+                    Ok(lockfile) => lockfile,
+                    Err(error) => {
+                        console.error(format!("{} can't be read: {error}", path.display()));
+                        if self.lock.is_none() {
+                            console.line(
+                                "Build it into the application with larabug::cargo_lock!(), or pass --lock.",
+                            );
+                        }
+                        return 1;
+                    }
+                }
+            }
+        };
+
+        let packages = scan::build(lockfile.text(), "", "")
+            .map(|scan| scan.package_count)
+            .unwrap_or_default();
+
+        console.line(format!("Sending {packages} packages to LaraBug..."));
+
+        match client::scan_now(lockfile, Duration::from_secs(30)) {
+            ScanOutcome::Queued => {
+                console.success(
+                    "LaraBug is checking them. Vulnerabilities appear in your application's issues.",
+                );
+                0
+            }
+            ScanOutcome::Unchanged => {
+                console.success(
+                    "LaraBug had the same Cargo.lock less than a day ago, so it skipped this one.",
+                );
+                0
+            }
+            ScanOutcome::Accepted => {
+                console.success("LaraBug accepted them.");
+                0
+            }
+            ScanOutcome::Skipped { reason, message } => {
+                console
+                    .warn(message.unwrap_or_else(|| format!("LaraBug skipped them ({reason}).")));
+                0
+            }
+            ScanOutcome::Refused { status, message } => {
+                console.error(format!("LaraBug answered with status {status}."));
+                console.line(match status {
+                    // LaraBug says which: the application's setting, or the
+                    // account's Rust beta.
+                    403 => message.unwrap_or_else(|| {
+                        "CVE scanning is not enabled for this application, or Rust is not enabled for this account yet.".to_string()
+                    }),
+                    402 => "The plan's limit is reached, or the application is deactivated.".to_string(),
+                    422 => format!(
+                        "LaraBug did not take the payload: {}. A LaraBug that does not know Cargo.lock yet answers this.",
+                        message.as_deref().unwrap_or("no reason given")
+                    ),
+                    _ => message.unwrap_or_else(|| "See the status for what went wrong.".to_string()),
+                });
+                1
+            }
+            ScanOutcome::NothingToSend => {
+                console.error("The Cargo.lock has no packages in it.");
+                1
+            }
+            ScanOutcome::NoAnswer => {
+                console.error("LaraBug did not answer.");
+                console.line("Check that this machine can reach the address in LB_DSN.");
+                1
+            }
+            ScanOutcome::NotSent => {
+                console.error("The dependencies were not sent.");
+                console.line(
+                    "LaraBug asked the SDK to pause a moment ago. Wait a minute and try again.",
+                );
+                1
+            }
+            ScanOutcome::NotRunning => {
+                console.error(
+                    "LaraBug is not running in this application. Run larabug:test to see why.",
+                );
                 1
             }
         }
