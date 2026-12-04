@@ -9,9 +9,13 @@ description = "Error tracking and monitoring for Rust and Laravel Rust applicati
 license = "MIT"
 repository = "https://github.com/LaraBug/larabug-rust"
 homepage = "https://www.larabug.com"
-publish = false
 # The screenshots and the CI workflow are not part of the crate.
 exclude = ["docs/", ".forgejo/", "SPIKE.md"]
+
+# docs.rs documents every feature, so the Laravel Rust provider is on the
+# crate's page too.
+[package.metadata.docs.rs]
+all-features = true
 
 [lints.rust]
 unsafe_code = "forbid"
