@@ -12,7 +12,7 @@ The first beta. Errors only.
 
 Known limits:
 
-1. LaraBug shows a Rust issue as an unknown kind and renders its stack like PHP, until the server learns about Rust.
+1. LaraBug accepts Rust reports only for accounts that have Rust enabled while the SDK is in beta. Another account's reports are refused with a 403.
 2. An error that Laravel Rust reports has the file and line where it was created, and a stack only when `RUST_BACKTRACE` is set. A panic always has its stack.
 3. A report that could not be delivered is not sent again.
 4. A release build needs `debug = "limited"` for files, lines and stacks.

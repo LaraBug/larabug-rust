@@ -4,6 +4,8 @@ The LaraBug SDK for Rust applications, with first class support for [Laravel Rus
 
 This is a beta, and it reports errors only. Requests, queries, jobs and scheduled tasks as telemetry come later. `CHANGELOG.md` lists what each version does.
 
+While it is in beta, LaraBug accepts reports from this SDK only for accounts that have Rust enabled. For any other account `larabug:test` says so, and nothing is stored.
+
 ## Laravel Rust
 
 Add the crate with its `laravel` feature:
