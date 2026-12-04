@@ -10,8 +10,8 @@ license = "MIT"
 repository = "https://github.com/LaraBug/larabug-rust"
 homepage = "https://www.larabug.com"
 publish = false
-# The suite application, the screenshots and the CI workflow are not part of the crate.
-exclude = ["suite/", "docs/", ".forgejo/", "SPIKE.md"]
+# The screenshots and the CI workflow are not part of the crate.
+exclude = ["docs/", ".forgejo/", "SPIKE.md"]
 
 [lints.rust]
 unsafe_code = "forbid"

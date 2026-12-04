@@ -4,5 +4,3 @@
 .vscode
 *.log
 .env
-/suite/target
-/suite/storage

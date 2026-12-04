@@ -125,7 +125,7 @@ Without features the crate needs Rust 1.88, and compiles no web framework.
 
 ## The suite
 
-`suite/` is a Laravel Rust application that fires every kind of failure at a LaraBug install and checks what arrived. See its README.
+[larabug-suite-rust](https://github.com/LaraBug/larabug-suite-rust) is a Laravel Rust application that fires every kind of failure at a LaraBug install and checks what arrived. It is the Rust counterpart of `larabug-suite`, and builds against this repository.
 
 ## Tests
 
