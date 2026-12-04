@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use crate::Dsn;
+use crate::{CargoLock, CveScan, Dsn};
 
 /// How the SDK reports: where to, and what it says about the application.
 ///
@@ -44,6 +44,18 @@ pub struct Config {
     /// How long sending one report may take before it is given up. Defaults
     /// to five seconds.
     pub timeout: Duration,
+
+    /// The application's `Cargo.lock`, built into the binary with
+    /// [`cargo_lock!`](crate::cargo_lock). When it is set, the SDK sends the
+    /// packages in it to LaraBug, which checks them for known
+    /// vulnerabilities: once when the application starts and once a day
+    /// while it runs, from its own thread. None by default.
+    pub cargo_lock: Option<CargoLock>,
+
+    /// Whether the packages in [`Config::cargo_lock`] are sent. By default
+    /// only from a release build outside the `local` environment. Defaults to
+    /// `LB_CVE_ENABLED`, see [`CveScan`].
+    pub cve_scan: CveScan,
 }
 
 impl Config {
@@ -58,6 +70,10 @@ impl Config {
             capture_panics: true,
             queue_size: 100,
             timeout: Duration::from_secs(5),
+            cargo_lock: None,
+            cve_scan: CveScan::from_setting(
+                non_empty_env("LB_CVE_ENABLED").and_then(|value| CveScan::parse_setting(&value)),
+            ),
         }
     }
 

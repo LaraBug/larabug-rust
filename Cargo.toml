@@ -36,6 +36,9 @@ serde_json = "1"
 # an async runtime. rustls with ring is the TLS stack Laravel Rust already
 # compiles, so a Laravel application does not build a second one.
 ureq = { version = "3.1", default-features = false, features = ["rustls"] }
+# SHA-256 of the lockfile, which LaraBug uses to tell whether it changed.
+# Already compiled for ureq's TLS, so it adds no crate to the build.
+ring = { version = "0.17", default-features = false }
 
 laravel-rust = { version = "0.1.4", default-features = false, optional = true }
 tracing = { version = "0.1", optional = true }

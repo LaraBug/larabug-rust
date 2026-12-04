@@ -8,10 +8,11 @@ use std::time::{Duration, Instant, SystemTime};
 
 use serde_json::{Map, Value};
 
-use crate::Config;
 use crate::capture::{Captured, Location, Origin, Trace};
 use crate::payload::Settings;
-use crate::transport::{self, Endpoint, Transport};
+use crate::scan::ScanOutcome;
+use crate::transport::{self, Endpoint, ScheduledScans, Transport};
+use crate::{CargoLock, Config};
 
 /// The client, once `init` has run.
 static CLIENT: OnceLock<Client> = OnceLock::new();
@@ -57,6 +58,13 @@ impl Client {
             url: config.dsn.server().to_string(),
             login_key: config.dsn.login_key().to_string(),
         };
+        // The dependencies go out by themselves only from a release build
+        // outside `local`, unless the application asked for them anyway.
+        let scans = config
+            .cargo_lock
+            .filter(|lockfile| config.cve_scan.allows(lockfile, &config.environment))
+            .map(ScheduledScans::daily);
+
         let settings = Settings {
             project_key: config.dsn.project_key().to_string(),
             environment: config.environment,
@@ -65,7 +73,13 @@ impl Client {
         };
 
         Self {
-            transport: Transport::start(endpoint, settings, config.queue_size, config.timeout),
+            transport: Transport::start(
+                endpoint,
+                settings,
+                config.queue_size,
+                config.timeout,
+                scans,
+            ),
             recent_panics: Mutex::new(Vec::new()),
         }
     }
@@ -258,6 +272,18 @@ pub(crate) fn send_test_report(wait: Duration) -> TestOutcome {
     match counters.last_status.load(Ordering::SeqCst) {
         0 => TestOutcome::NoAnswer,
         status => TestOutcome::Refused(status),
+    }
+}
+
+/// Sends the dependencies in this lockfile now, from the SDK's thread, and
+/// waits up to `wait` for what LaraBug made of them. For the `larabug:scan`
+/// command: it sends whatever the build and the environment, since running
+/// the command is asking for it.
+#[cfg_attr(not(feature = "laravel"), allow(dead_code))]
+pub(crate) fn scan_now(lockfile: CargoLock, wait: Duration) -> ScanOutcome {
+    match get() {
+        Some(client) => client.transport.scan_now(lockfile, wait),
+        None => ScanOutcome::NotRunning,
     }
 }
 
