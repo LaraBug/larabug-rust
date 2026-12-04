@@ -115,8 +115,8 @@ use tracing_subscriber::registry::LookupSpan;
 
 use crate::capture::{Captured, Location, Origin, Trace};
 use crate::client::{self, TestOutcome};
-use crate::telemetry::{self, TraceId};
 use crate::scan::{self, ScanOutcome};
+use crate::telemetry::{self, TraceId};
 use crate::{CargoLock, CveScan, Dsn};
 
 /// Registers LaraBug with a Laravel Rust application. See the [module](self).
