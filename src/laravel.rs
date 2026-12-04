@@ -260,8 +260,9 @@ impl TestCommand {
             TestOutcome::Refused(status) => {
                 console.error(format!("LaraBug answered with status {status}."));
                 console.line(match status {
-                    401 | 403 => {
-                        "The keys in LB_DSN are not accepted. Copy the DSN from LaraBug again."
+                    401 => "The keys in LB_DSN are not accepted. Copy the DSN from LaraBug again.",
+                    403 => {
+                        "The Rust SDK is in beta and is not enabled for this account yet, or this application does not accept errors."
                     }
                     402 => "The plan's limit is reached, or the application is deactivated.",
                     404 => "The DSN's address is not a LaraBug endpoint. It ends in /api/log.",
