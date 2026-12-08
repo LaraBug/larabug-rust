@@ -23,8 +23,6 @@
 //! own, and never panics.
 
 use std::collections::HashMap;
-use std::collections::hash_map::RandomState;
-use std::hash::{BuildHasher, Hasher};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant, SystemTime};
@@ -64,7 +62,6 @@ pub(crate) struct FoldingProcessor {
     telemetry: Telemetry,
     waiting: Vec<Mutex<HashMap<SpanId, Waiting>>>,
     ended: AtomicUsize,
-    hasher: RandomState,
 }
 
 /// The children filed under a span that has not ended yet.
@@ -80,14 +77,13 @@ impl FoldingProcessor {
             telemetry,
             waiting: (0..SHARDS).map(|_| Mutex::new(HashMap::new())).collect(),
             ended: AtomicUsize::new(0),
-            hasher: RandomState::new(),
         }
     }
 
+    /// The shard a span's children wait in. Span ids are random, so their
+    /// last byte spreads them evenly without hashing.
     fn shard(&self, span: SpanId) -> &Mutex<HashMap<SpanId, Waiting>> {
-        let mut hasher = self.hasher.build_hasher();
-        hasher.write(&span.to_bytes());
-        let index = usize::try_from(hasher.finish() % SHARDS as u64).unwrap_or(0);
+        let index = usize::from(span.to_bytes()[7]);
 
         &self.waiting[index % self.waiting.len()]
     }
@@ -161,8 +157,10 @@ impl FoldingProcessor {
         match ended.kind {
             Kind::Request => {
                 let children = self.take_children(span_id).unwrap_or_default();
+                // Taken whatever happens to the request, so they never wait.
+                let details = self.telemetry.take_request_details(span_id);
                 if settings.requests
-                    && let Some(run) = self.request(ended, children)
+                    && let Some(run) = self.request(ended, children, details)
                 {
                     self.telemetry.send(Record::Request(Box::new(run)));
                 }
@@ -216,9 +214,13 @@ impl FoldingProcessor {
     /// were kept. Of the others, a `5xx` is kept at
     /// `LB_REQUEST_EXCEPTION_SAMPLE_RATE`, with its counts but without the
     /// lists of children it did not keep. The PHP SDK decides the same way.
-    fn request(&self, ended: Ended, children: Children) -> Option<RequestRun> {
+    fn request(
+        &self,
+        ended: Ended,
+        children: Children,
+        details: Option<super::RequestDetails>,
+    ) -> Option<RequestRun> {
         let settings = self.telemetry.settings();
-        let details = self.telemetry.take_request_details(ended.spot.span);
         let run = ended.into_request(children, details);
 
         if is_ignored_path(&run.path) {

@@ -394,12 +394,18 @@ impl ServiceProvider for LaraBugServiceProvider {
         // catches.
         client::start(config);
 
-        // Only the framework's spans. Without a filter a layer asks for every
-        // span and event of every library at every level, and `tracing` then
-        // builds each of them for nothing.
+        // Only the framework's spans of work. Without a filter a layer asks
+        // for every span and event of every library at every level, and
+        // `tracing` then builds each of them for nothing; and a query's span is
+        // entered and left at every poll.
         app.logging()
             .layer(WorkLayer.with_filter(filter_fn(|metadata| {
-                metadata.is_span() && metadata.target().starts_with("laravel")
+                metadata.is_span()
+                    && metadata.target().starts_with("laravel")
+                    && matches!(
+                        metadata.name(),
+                        "request" | "job" | "scheduled_task" | "command"
+                    )
             })));
         app.errors().report_all(report);
         app.middleware().append(record_request);
@@ -710,7 +716,11 @@ pub async fn record_request(request: Request, next: Next) -> Response {
     note_request(&request);
 
     #[cfg(feature = "telemetry")]
-    let telemetry = crate::telemetry::get().map(|_| TelemetryDetails::of(&request));
+    let telemetry = crate::telemetry::get()
+        .filter(|telemetry| {
+            current_trace_id().is_some_and(|trace_id| telemetry.samples_request(&trace_id))
+        })
+        .map(|_| TelemetryDetails::of(&request));
 
     let response = next.run(request).await;
 

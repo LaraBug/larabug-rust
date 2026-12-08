@@ -15,28 +15,93 @@ use regex::Regex;
 /// The patterns run in linear time, as everything in `regex` does, so a very
 /// long statement cannot hold the thread up.
 pub(crate) fn sql(sql: &str) -> String {
-    static IN_LIST: OnceLock<Option<Regex>> = OnceLock::new();
-    static VALUES: OnceLock<Option<Regex>> = OnceLock::new();
-    static WHITESPACE: OnceLock<Option<Regex>> = OnceLock::new();
-
-    let in_list = IN_LIST.get_or_init(|| Regex::new(r#"(?i)\bin\s*\([\d?\s,'"$:]+\)"#).ok());
-    let values =
-        VALUES.get_or_init(|| Regex::new(r"(?i)\bvalues\s*(\([^()]*\)\s*,\s*)+\([^()]*\)").ok());
-    let whitespace = WHITESPACE.get_or_init(|| Regex::new(r"\s+").ok());
-
+    let lower = sql.to_ascii_lowercase();
     let mut sql = sql.trim().to_string();
 
-    if let Some(in_list) = in_list {
-        sql = in_list.replace_all(&sql, "in (...?)").into_owned();
+    // Most statements have neither list, so the patterns are only run on the
+    // ones that may.
+    if lower.contains("in") {
+        sql = in_list(&sql);
     }
-    if let Some(values) = values {
-        sql = values.replace_all(&sql, "values (...?)").into_owned();
+    if lower.contains("values") {
+        sql = values(&sql);
     }
-    if let Some(whitespace) = whitespace {
-        sql = whitespace.replace_all(&sql, " ").into_owned();
+    if sql.contains(|character: char| character.is_whitespace() && character != ' ')
+        || sql.contains("  ")
+    {
+        sql = fold_whitespace(&sql);
     }
 
     sql
+}
+
+/// The normalised statement and its hash, remembered per statement on the
+/// telemetry thread: an application runs the same few hundred statements
+/// over and over, and this saves the patterns and the hash for each run.
+pub(crate) fn sql_with_hash(system: &str, raw: &str) -> (String, String) {
+    use std::cell::RefCell;
+    use std::collections::HashMap;
+
+    const MOST_REMEMBERED: usize = 2_000;
+
+    thread_local! {
+        static REMEMBERED: RefCell<HashMap<(String, String), (String, String)>> =
+            RefCell::new(HashMap::new());
+    }
+
+    let compute = || {
+        let normalised = truncate(&sql(raw), 4000);
+        let hash = sql_hash(system, &normalised);
+        (normalised, hash)
+    };
+
+    REMEMBERED
+        .try_with(|remembered| {
+            let Ok(mut remembered) = remembered.try_borrow_mut() else {
+                return compute();
+            };
+            let key = (system.to_string(), raw.to_string());
+            if let Some(known) = remembered.get(&key) {
+                return known.clone();
+            }
+            if remembered.len() >= MOST_REMEMBERED {
+                remembered.clear();
+            }
+            let computed = compute();
+            remembered.insert(key, computed.clone());
+            computed
+        })
+        .unwrap_or_else(|_| compute())
+}
+
+/// `IN (?, ?, ?)` becomes `in (...?)`.
+fn in_list(sql: &str) -> String {
+    static PATTERN: OnceLock<Option<Regex>> = OnceLock::new();
+
+    let pattern = PATTERN.get_or_init(|| Regex::new(r#"(?i)\bin\s*\([\d?\s,'"$:]+\)"#).ok());
+
+    match pattern {
+        Some(pattern) => pattern.replace_all(sql, "in (...?)").into_owned(),
+        None => sql.to_string(),
+    }
+}
+
+/// `VALUES (?, ?), (?, ?)` becomes `values (...?)`.
+fn values(sql: &str) -> String {
+    static PATTERN: OnceLock<Option<Regex>> = OnceLock::new();
+
+    let pattern = PATTERN
+        .get_or_init(|| Regex::new(r"(?i)\bvalues\s*(\([^()]*\)\s*,\s*)+\([^()]*\)").ok());
+
+    match pattern {
+        Some(pattern) => pattern.replace_all(sql, "values (...?)").into_owned(),
+        None => sql.to_string(),
+    }
+}
+
+/// Every run of whitespace becomes one space.
+fn fold_whitespace(sql: &str) -> String {
+    sql.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 /// The hash the server groups a statement by: the PHP SDK's
@@ -352,6 +417,18 @@ mod tests {
         assert_eq!(
             sql("INSERT INTO t (a) VALUES (?)"),
             "INSERT INTO t (a) VALUES (?)"
+        );
+    }
+
+    #[test]
+    fn remembers_a_statement_s_shape_and_hash() {
+        let first = sql_with_hash("mysql", "select 1");
+        assert_eq!(first, ("select 1".to_string(), sql_hash("mysql", "select 1")));
+        assert_eq!(sql_with_hash("mysql", "select 1"), first);
+        assert_ne!(sql_with_hash("sqlite", "select 1").1, first.1);
+        assert_eq!(
+            sql_with_hash("mysql", "SELECT *\n FROM t WHERE id IN (?, ?)").0,
+            "SELECT * FROM t WHERE id in (...?)"
         );
     }
 

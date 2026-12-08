@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.1.0-beta.2
+
+Telemetry for Laravel Rust, off by default.
+
+1. The `telemetry` Cargo feature and `LB_TELEMETRY=true` send what a Laravel Rust application does, in the batches the PHP SDK sends, to the same address as errors: requests with their queries, cache calls, outgoing requests and mail; queue job attempts with how they ended (completed, released, retried, failed); commands; scheduled task runs, failures and skips with their cron expression; and log lines at `LB_LOGS_LEVEL` and above (`warning` by default). Each stream has its own switch, under the PHP SDK's names.
+2. The records come from the framework's own OpenTelemetry spans, through a span processor on a tracer provider the SDK gives the framework, and from its job and scheduler events. An application that exports traces to its own endpoint keeps doing so.
+3. Requests are sampled at `LB_REQUEST_SAMPLE_RATE` (0.1), a `5xx` is kept at `LB_REQUEST_EXCEPTION_SAMPLE_RATE` (1.0), and completed jobs at `LB_SAMPLE_RATE` (1.0). An unsampled request keeps only its counts.
+4. Records are batched by size and by time (`LB_FLUSH_INTERVAL`, 10 seconds), from a bounded queue that drops when full, on a thread of their own. LaraBug's answers are honoured as the PHP SDK honours them: 402 holds everything, 429 and server errors wait and send again with a growing back off, 403 stops the refused stream for an hour.
+5. Error reports carry the trace id of the request, job, command or task they happened in, written as the PHP SDK writes it, so LaraBug links them. A job carries the trace id of the request that queued it as its parent. The ids travel in W3C `tracestate` as a `larabug` entry.
+6. Secrets are masked in every stream as in error reports: headers, route parameters, log fields and messages. Query bindings never leave the application, and outgoing URLs keep their query's names without their values.
+7. When a Laravel Rust application shuts down, it waits up to five seconds in all for the error reports and the telemetry, posted at the same time. It waited two seconds for the error reports before.
+8. `larabug::flush` also posts the telemetry that is waiting.
+
+Known limits:
+
+1. What Laravel Rust's spans and events do not carry is sent empty: a request's route name, phases, memory and body; a query's connection name (the database system stands in); mail subjects and recipients; a job's payload, tags and limits; a command's arguments. The README lists them all.
+2. An attempt of a job that failed and will run again is sent as `released`, since LaraBug has no status for it.
+3. Queue depth is not sent.
+
 ## 0.1.0-beta.1
 
 The first beta. Errors, and the dependencies for CVE scanning.

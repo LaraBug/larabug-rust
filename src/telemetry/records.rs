@@ -439,10 +439,10 @@ fn request_json(run: RequestRun, identity: &Identity) -> Value {
         .queries
         .iter()
         .map(|query| {
-            let normalised = truncate(&normalise::sql(&query.sql), 4000);
+            let (normalised, hash) = normalise::sql_with_hash(&query.system, &query.sql);
             json!({
                 "sql": normalised,
-                "hash": normalise::sql_hash(&query.system, &normalised),
+                "hash": hash,
                 "connection": query.system,
                 "duration_ms": milliseconds(query.duration),
                 "start_ms": offset(start, query.started_at),

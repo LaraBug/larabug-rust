@@ -47,7 +47,7 @@ pub(crate) fn listen(events: &mut Dispatcher) {
 }
 
 fn job_processed(event: &JobProcessed) {
-    let Some(telemetry) = super::get() else {
+    let Some(telemetry) = super::get().filter(|telemetry| telemetry.settings().jobs) else {
         return;
     };
 

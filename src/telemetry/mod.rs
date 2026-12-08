@@ -344,6 +344,16 @@ impl Telemetry {
             .remove(&span)
     }
 
+    /// Whether the request with this LaraBug trace id is sampled, as the
+    /// processor will decide it, so the middleware only collects the details
+    /// of a request that will be sent.
+    pub(crate) fn samples_request(&self, trace_id: &str) -> bool {
+        let settings = self.settings();
+        settings.requests
+            && trace::roll_of_id(trace_id)
+                .is_none_or(|roll| kept(roll, settings.request_sample_rate))
+    }
+
     /// Whether the queries, cache calls and outgoing requests of a piece of
     /// work are kept in detail, decided by its roll, the same way for every
     /// span of it. Mail is always kept: it is rare, and jobs and

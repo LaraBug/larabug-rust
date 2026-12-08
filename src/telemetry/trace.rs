@@ -257,6 +257,12 @@ pub(crate) fn roll_of(span: &SpanContext) -> f64 {
     roll(bytes)
 }
 
+/// The same roll, from LaraBug's id as it is written, for the middleware,
+/// which knows the work by its ids.
+pub(crate) fn roll_of_id(trace_id: &str) -> Option<f64> {
+    bytes_of(&trace_id.replace('-', "")).map(roll)
+}
+
 fn roll(bytes: [u8; 16]) -> f64 {
     let mut low = [0_u8; 8];
     low.copy_from_slice(&bytes[8..]);
