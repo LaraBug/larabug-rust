@@ -1,6 +1,6 @@
 [package]
 name = "larabug"
-version = "0.1.0-beta.2"
+version = "0.2.0-beta.1"
 edition = "2024"
 # What the crate itself needs. The `laravel` feature needs Rust 1.99, which
 # `laravel-rust` declares itself, so Cargo says so when it is turned on.
@@ -24,9 +24,13 @@ missing_debug_implementations = "warn"
 
 [features]
 default = []
-# The service provider for Laravel Rust. Off by default, so a plain Rust
-# application never compiles a web framework.
-laravel = ["dep:laravel-rust", "dep:tracing", "dep:tracing-subscriber"]
+# The service provider for Laravel Rust, with telemetry. Off by default, so a
+# plain Rust application never compiles a web framework. It includes
+# `telemetry`, as the PHP SDK sends telemetry by default: a clean build of a
+# small Laravel Rust application takes about 4 seconds longer for it (6 in a
+# release build), for 14 more crates. `LB_TELEMETRY=false` turns it off at
+# run time.
+laravel = ["dep:laravel-rust", "dep:tracing", "dep:tracing-subscriber", "telemetry"]
 # Check certificates against the operating system's store instead of the built
 # in list of public authorities. For a self hosted LaraBug whose certificate
 # comes from a company's own authority.
@@ -34,8 +38,8 @@ platform-certs = ["ureq/platform-verifier"]
 # Telemetry for Laravel Rust: requests with their queries, cache calls,
 # outgoing requests and mail, queue jobs, commands, scheduled tasks and logs.
 # Turns on the framework's own OpenTelemetry support, which the SDK reads the
-# spans from, so an application that only wants its errors reported does not
-# compile OpenTelemetry. Off at run time until `LB_TELEMETRY=true`.
+# spans from. `laravel` turns it on, and it turns on `laravel`, so either name
+# gives both.
 telemetry = [
     "laravel",
     "laravel-rust/opentelemetry",

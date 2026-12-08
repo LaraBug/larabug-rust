@@ -60,11 +60,14 @@
 //!
 //! # Telemetry
 //!
-//! With the `telemetry` Cargo feature and `LB_TELEMETRY=true`, the SDK also
-//! sends requests (with their queries, cache calls, outgoing requests and
-//! mail), queue jobs, commands, scheduled tasks and log lines, as the PHP
-//! SDK does. See [`TelemetryConfig`] for the settings, and the README for
-//! what Laravel Rust does not tell the SDK.
+//! The SDK also sends requests (with their queries, cache calls, outgoing
+//! requests and mail), queue jobs, commands, scheduled tasks and log lines,
+//! as the PHP SDK does and with its defaults: every stream on, 10 % of
+//! requests, and logs from `info`. It runs where error reporting runs, so
+//! only in the environments in `LB_ENVIRONMENTS`. `LB_TELEMETRY=false` turns
+//! it off, and each stream has a switch of its own. See [`TelemetryConfig`]
+//! for the settings, and the README for what Laravel Rust does not tell the
+//! SDK.
 //!
 //! # How it finds out what an error came from
 //!
@@ -158,8 +161,8 @@ pub struct LaraBugConfig {
     /// Whether the packages are sent by themselves, from `LB_CVE_ENABLED`.
     /// See [`CveScan`].
     pub cve_scan: CveScan,
-    /// Telemetry: which streams are sent, and how much of each. Off unless
-    /// `LB_TELEMETRY=true`.
+    /// Telemetry: which streams are sent, and how much of each. On unless
+    /// `LB_TELEMETRY=false`.
     #[cfg(feature = "telemetry")]
     pub telemetry: TelemetryConfig,
     /// Whether `LB_DSN` was set to something that is not a DSN, so the
@@ -168,11 +171,12 @@ pub struct LaraBugConfig {
 }
 
 /// The telemetry settings, read from the environment under the PHP SDK's
-/// names where it has them. Every stream is on once `LB_TELEMETRY` is.
+/// names where it has them, and with its defaults. Telemetry and every
+/// stream are on unless they are turned off.
 ///
 /// | Variable | What it sets | Default |
 /// | --- | --- | --- |
-/// | `LB_TELEMETRY` | Whether telemetry is sent at all. | `false` |
+/// | `LB_TELEMETRY` | Whether telemetry is sent at all. `false` turns it off. | `true` |
 /// | `LB_TRACK_REQUESTS` | Requests, with their queries, cache calls, outgoing requests and mail. | `true` |
 /// | `LB_REQUEST_SAMPLE_RATE` | The share of requests sent, from 0 to 1. | `0.1` |
 /// | `LB_REQUEST_EXCEPTION_SAMPLE_RATE` | The share of the other requests sent anyway when they end in a `5xx`. | `1.0` |
@@ -186,7 +190,7 @@ pub struct LaraBugConfig {
 /// | `LB_TRACK_SCHEDULED_TASKS` | Scheduled task runs and skips. | `true` |
 /// | `LB_SCHEDULED_TASK_BATCH_SIZE` | Task runs per batch. | `20` |
 /// | `LB_LOGS_ENABLED` | Log lines. | `true` |
-/// | `LB_LOGS_LEVEL` | The lowest level sent: `debug`, `info`, `notice`, `warning`, `error` and up. | `warning` |
+/// | `LB_LOGS_LEVEL` | The lowest level sent: `debug`, `info`, `notice`, `warning`, `error` and up. | `info` |
 /// | `LB_LOGS_BATCH_SIZE` | Log lines per batch. | `50` |
 /// | `LB_FLUSH_INTERVAL` | The longest, in seconds, a record waits for its batch to fill. | `10` |
 ///
@@ -264,7 +268,7 @@ impl TelemetryConfig {
         };
 
         Self {
-            enabled: flag("LB_TELEMETRY", false),
+            enabled: flag("LB_TELEMETRY", true),
             requests: flag("LB_TRACK_REQUESTS", true),
             request_sample_rate: rate("LB_REQUEST_SAMPLE_RATE", 0.1),
             request_exception_sample_rate: rate("LB_REQUEST_EXCEPTION_SAMPLE_RATE", 1.0),
@@ -283,7 +287,7 @@ impl TelemetryConfig {
             logs: flag("LB_LOGS_ENABLED", true),
             logs_level: text("LB_LOGS_LEVEL")
                 .and_then(|level| parse_level(&level))
-                .unwrap_or(tracing::Level::WARN),
+                .unwrap_or(tracing::Level::INFO),
             log_batch_size: count("LB_LOGS_BATCH_SIZE", 50),
             flush_interval: Duration::from_secs(
                 count("LB_FLUSH_INTERVAL", 10).clamp(1, 3600) as u64
@@ -1210,6 +1214,52 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The PHP SDK's defaults (`config/larabug.php` in LaraBug 4.1), so an
+    /// application that sets nothing gets what a Laravel application gets.
+    #[cfg(feature = "telemetry")]
+    #[test]
+    fn telemetry_is_on_by_default_with_the_php_sdks_defaults() {
+        let config = TelemetryConfig::from_env(&Env::default());
+
+        assert!(config.enabled);
+        assert!(config.requests);
+        assert!(config.jobs);
+        assert!(config.commands);
+        assert!(config.scheduled_tasks);
+        assert!(config.logs);
+        assert_eq!(config.request_sample_rate, 0.1);
+        assert_eq!(config.request_exception_sample_rate, 1.0);
+        assert_eq!(config.job_sample_rate, 1.0);
+        assert_eq!(config.logs_level, tracing::Level::INFO);
+        assert_eq!(config.flush_interval, Duration::from_secs(10));
+    }
+
+    #[cfg(feature = "telemetry")]
+    #[test]
+    fn telemetry_and_each_stream_turn_off_on_their_own() {
+        let config = TelemetryConfig::from_env(&Env::from_iter([
+            ("LB_TELEMETRY", "false"),
+            ("LB_TRACK_REQUESTS", "off"),
+            ("LB_TRACK_JOBS", "0"),
+            ("LB_TRACK_COMMANDS", "no"),
+            ("LB_TRACK_SCHEDULED_TASKS", "(false)"),
+            ("LB_LOGS_ENABLED", "FALSE"),
+            ("LB_LOGS_LEVEL", "warning"),
+        ]));
+
+        assert!(!config.enabled);
+        assert!(!config.requests);
+        assert!(!config.jobs);
+        assert!(!config.commands);
+        assert!(!config.scheduled_tasks);
+        assert!(!config.logs);
+        assert_eq!(config.logs_level, tracing::Level::WARN);
+
+        // A value that cannot be read keeps the default, which is on.
+        let config = TelemetryConfig::from_env(&Env::from_iter([("LB_TELEMETRY", "maybe")]));
+        assert!(config.enabled);
+    }
 
     #[test]
     fn reads_where_a_caught_panic_happened() {

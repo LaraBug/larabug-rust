@@ -33,9 +33,9 @@
 //! ```
 //!
 //! A Laravel Rust application registers the service provider instead, behind
-//! the `laravel` feature. See [`laravel`]. With the `telemetry` feature too,
-//! and `LB_TELEMETRY=true`, it also sends requests, queue jobs, commands,
-//! scheduled tasks and logs to LaraBug, as the PHP SDK does.
+//! the `laravel` feature. See [`laravel`]. It also sends requests, queue
+//! jobs, commands, scheduled tasks and logs to LaraBug, as the PHP SDK does,
+//! unless `LB_TELEMETRY=false`.
 
 #![forbid(unsafe_code)]
 

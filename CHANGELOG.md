@@ -1,6 +1,19 @@
 # Changelog
 
+## 0.2.0-beta.1
+
+Telemetry is on by default, as in the PHP SDK.
+
+1. The `laravel` feature includes `telemetry`, and `LB_TELEMETRY` defaults to `true`, so a Laravel Rust application sends requests, queue jobs, commands, scheduled tasks and logs with no extra step. `LB_TELEMETRY=false` turns it off. `--features laravel,telemetry` still works.
+2. `LB_LOGS_LEVEL` defaults to `info`, as in the PHP SDK. It was `warning`. The framework's line for each request is still never sent.
+3. The other defaults are unchanged and are the PHP SDK's: every stream on, `LB_REQUEST_SAMPLE_RATE` 0.1, `LB_REQUEST_EXCEPTION_SAMPLE_RATE` 1.0, `LB_SAMPLE_RATE` 1.0. A test pins them.
+4. Compiling telemetry in costs a small Laravel Rust application about 4 seconds on a clean debug build and 7 on a release build, for 14 more crates. The README has the numbers.
+
+Upgrading: an application that only wants its errors reported sets `LB_TELEMETRY=false`. On LaraBug, telemetry has its own allowance, and an account over it gets telemetry paused while its errors keep arriving.
+
 ## 0.1.0-beta.2
+
+Not released on its own. Its changes first ship in 0.2.0-beta.1, with telemetry on by default.
 
 Telemetry for Laravel Rust, off by default.
 
