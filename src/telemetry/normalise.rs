@@ -90,8 +90,8 @@ fn in_list(sql: &str) -> String {
 fn values(sql: &str) -> String {
     static PATTERN: OnceLock<Option<Regex>> = OnceLock::new();
 
-    let pattern = PATTERN
-        .get_or_init(|| Regex::new(r"(?i)\bvalues\s*(\([^()]*\)\s*,\s*)+\([^()]*\)").ok());
+    let pattern =
+        PATTERN.get_or_init(|| Regex::new(r"(?i)\bvalues\s*(\([^()]*\)\s*,\s*)+\([^()]*\)").ok());
 
     match pattern {
         Some(pattern) => pattern.replace_all(sql, "values (...?)").into_owned(),
@@ -423,7 +423,10 @@ mod tests {
     #[test]
     fn remembers_a_statement_s_shape_and_hash() {
         let first = sql_with_hash("mysql", "select 1");
-        assert_eq!(first, ("select 1".to_string(), sql_hash("mysql", "select 1")));
+        assert_eq!(
+            first,
+            ("select 1".to_string(), sql_hash("mysql", "select 1"))
+        );
         assert_eq!(sql_with_hash("mysql", "select 1"), first);
         assert_ne!(sql_with_hash("sqlite", "select 1").1, first.1);
         assert_eq!(

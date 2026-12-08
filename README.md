@@ -131,7 +131,7 @@ Two defaults differ from the PHP SDK on purpose. Logs start at `warning`, not `i
 
 ### Sampling
 
-A request is sampled before its children are kept: an unsampled request costs only its counts. One that ends in a `5xx` is sent anyway at `LB_REQUEST_EXCEPTION_SAMPLE_RATE`, with its counts but without the list of queries it did not keep. Each record says the rate it was sampled at, so LaraBug's counts stay right. Commands, scheduled tasks and logs are not sampled.
+A request is sampled before its children are kept: an unsampled request costs only its counts. One that ends in a `5xx` is sent anyway at `LB_REQUEST_EXCEPTION_SAMPLE_RATE`, with its counts but without the lists of queries and calls it did not keep, its headers or its address. Each record says the rate it was sampled at, so LaraBug's counts stay right. Commands, scheduled tasks and logs are not sampled.
 
 ### Linking requests, jobs and errors
 
@@ -172,7 +172,16 @@ The same as in an error report. Header values, route parameters, log fields and 
 
 ### What it costs
 
-COST_PLACEHOLDER
+Measured on an Apple M1 Max with the suite's application in a release build: 20,000 requests at a concurrency of 8 to a route that runs eleven queries (an N+1 of ten), three cache calls and one outgoing request to the same application, which is 17 spans per request. The figure is the application's CPU time, user and system, which includes the SDK's own threads, compared with the same run with telemetry off. Means of three rounds.
+
+| | Application CPU per 1,000 spans | Memory after the run |
+| --- | --- | --- |
+| Telemetry off | the baseline | 33.6 MB |
+| The framework's own OTLP exporter, for comparison | 11.8 ms | 38.8 MB |
+| Telemetry on, `LB_REQUEST_SAMPLE_RATE=0.1` (the default) | 13.9 ms | 40.3 MB |
+| Telemetry on, every request sent | 19.7 ms | 40.5 MB |
+
+Most of it is the framework building its OpenTelemetry spans, which any OpenTelemetry export pays: with requests switched off, so that spans are built and counted but nothing is sent, it is 13.0 ms. Sending every request adds the work of turning each one into its record and posting it, on the SDK's thread. A log line costs about 18 µs. At rest, telemetry adds about 2 MB.
 
 ## A plain Rust program
 
