@@ -82,3 +82,8 @@ md-5 = { version = "0.11", optional = true }
 [[test]]
 name = "laravel"
 required-features = ["laravel"]
+
+# Its own binary: the SDK installs the process's tracer provider once.
+[[test]]
+name = "telemetry"
+required-features = ["telemetry"]

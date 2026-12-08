@@ -29,7 +29,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant, SystemTime};
 
-use opentelemetry::trace::{Span as _, SpanId, SpanKind, Status, TraceContextExt};
+use opentelemetry::trace::{Span as _, SpanId, SpanKind, Status};
 use opentelemetry::{Context, KeyValue, Value};
 use opentelemetry_sdk::error::OTelSdkResult;
 use opentelemetry_sdk::trace::{Span, SpanData, SpanProcessor};
@@ -38,7 +38,6 @@ use super::records::{
     CacheCall, Children, CommandRun, JobRun, JobStatus, Mail, OutgoingRequest, Query, Record,
     RequestRun, TraceSpot,
 };
-use super::trace::CONTINUED;
 use super::{JobOutcome, Telemetry, is_ignored_command, is_ignored_path, kept, reported_rate};
 
 /// How many shards the waiting children are kept in. Spans end on every
@@ -151,16 +150,13 @@ impl FoldingProcessor {
 
         let span_id = span.span_context.span_id();
         let parent = span.parent_span_id;
-        if span.parent_span_is_remote {
-            CONTINUED.forget(span_id);
-        }
         // A parent in another process (the browser's, or the request that
         // queued this job) is not one this processor will see end.
         let parent_is_local = parent != SpanId::INVALID && !span.parent_span_is_remote;
 
         let ended = Ended::read(span);
         let settings = self.telemetry.settings();
-        let detail = self.telemetry.keeps_detail(ended.spot.trace);
+        let detail = self.telemetry.keeps_detail(ended.spot.roll);
 
         match ended.kind {
             Kind::Request => {
@@ -230,7 +226,7 @@ impl FoldingProcessor {
         }
 
         let head = settings.request_sample_rate;
-        let sampled = kept(super::trace::roll(run.spot.trace), head);
+        let sampled = kept(run.spot.roll, head);
         let failed = run.status >= 500;
 
         let sample_rate = if sampled {
@@ -306,13 +302,11 @@ fn job_roll(id: &str) -> f64 {
 }
 
 impl SpanProcessor for FoldingProcessor {
-    /// Notes the spans that continue a trace from another process, which
-    /// only the parent's context says, so a job's error report can carry the
-    /// job's own trace id while it runs.
+    /// Notes the parent of a span that starts a new piece of work, which only
+    /// the context it starts in says, so an error report inside the work can
+    /// carry its ids while it runs.
     fn on_start(&self, span: &mut Span, context: &Context) {
-        if context.span().span_context().is_remote() {
-            CONTINUED.note(span.span_context().span_id());
-        }
+        super::trace::note_start(span.span_context(), context);
     }
 
     fn on_end(&self, span: SpanData) {
@@ -428,9 +422,12 @@ impl Ended {
             target,
             name: span.name.into_owned(),
             spot: TraceSpot {
-                trace: span.span_context.trace_id(),
+                roll: super::trace::roll_of(&span.span_context),
                 span: span.span_context.span_id(),
-                continues_remote_trace: span.parent_span_is_remote,
+                ids: super::trace::Ids {
+                    trace_id: super::trace::own_id(&span.span_context),
+                    parent_trace_id: super::trace::take_parent(span.span_context.span_id()),
+                },
             },
             started_at: span.start_time,
             duration: span
@@ -542,7 +539,7 @@ impl Ended {
         details: Option<super::RequestDetails>,
     ) -> RequestRun {
         RequestRun {
-            spot: self.spot,
+            spot: self.spot.clone(),
             started_at: self.started_at,
             duration: self.duration,
             method: self
@@ -573,7 +570,7 @@ impl Ended {
         children: Children,
     ) -> JobRun {
         JobRun {
-            spot: self.spot,
+            spot: self.spot.clone(),
             started_at: self.started_at,
             ended_at: self.started_at + self.duration,
             duration: self.duration,
@@ -594,7 +591,7 @@ impl Ended {
             .unwrap_or(i64::from(self.failed));
 
         CommandRun {
-            spot: self.spot,
+            spot: self.spot.clone(),
             started_at: self.started_at,
             duration: self.duration,
             name: self.text("command").unwrap_or_else(|| self.name.clone()),
@@ -621,5 +618,427 @@ fn number(value: &Value) -> Option<i64> {
         Value::I64(number) => Some(*number),
         Value::String(text) => text.as_str().parse().ok(),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::borrow::Cow;
+    use std::sync::mpsc::Receiver;
+    use std::time::UNIX_EPOCH;
+
+    use opentelemetry::InstrumentationScope;
+    use opentelemetry::trace::{SpanContext, TraceFlags, TraceId, TraceState};
+    use opentelemetry_sdk::trace::{SpanEvents, SpanLinks};
+    use serde_json::Value as Json;
+
+    use super::*;
+    use crate::telemetry::sender::Message;
+    use crate::telemetry::{Settings, for_tests, records, test_identity, test_settings};
+
+    /// What Laravel Rust 0.1.4 ended, in order, for one request that reads
+    /// customers one query at a time (an N+1), uses the cache, sends mail,
+    /// calls two services (one of them retried after a 503) and queues a job;
+    /// a request that fails; a command; and the queued job, worked by
+    /// `queue:work` and continuing the request's trace. Captured by
+    /// `tests/fixtures/spans/capture.rs.txt`.
+    const FIXTURE: &str = include_str!("../../tests/fixtures/spans/laravel-rust-0.1.4.json");
+
+    fn fixture() -> Vec<SpanData> {
+        let spans: Vec<Json> = serde_json::from_str(FIXTURE).unwrap();
+
+        spans.iter().map(span_data).collect()
+    }
+
+    fn span_data(span: &Json) -> SpanData {
+        let nanos = |key: &str| {
+            UNIX_EPOCH + Duration::from_nanos(span[key].as_str().unwrap().parse::<u64>().unwrap())
+        };
+        let kind = match span["kind"].as_str().unwrap() {
+            "Server" => SpanKind::Server,
+            "Client" => SpanKind::Client,
+            "Consumer" => SpanKind::Consumer,
+            "Producer" => SpanKind::Producer,
+            _ => SpanKind::Internal,
+        };
+        let attributes = span["attributes"]
+            .as_object()
+            .unwrap()
+            .iter()
+            .map(|(key, value)| match value {
+                Json::Bool(flag) => KeyValue::new(key.clone(), *flag),
+                Json::Number(number) if number.is_i64() => {
+                    KeyValue::new(key.clone(), number.as_i64().unwrap())
+                }
+                Json::Number(number) => KeyValue::new(key.clone(), number.as_f64().unwrap()),
+                other => KeyValue::new(key.clone(), other.as_str().unwrap_or_default().to_string()),
+            })
+            .collect();
+
+        SpanData {
+            span_context: SpanContext::new(
+                TraceId::from_hex(span["trace_id"].as_str().unwrap()).unwrap(),
+                SpanId::from_hex(span["span_id"].as_str().unwrap()).unwrap(),
+                TraceFlags::SAMPLED,
+                false,
+                TraceState::default(),
+            ),
+            parent_span_id: SpanId::from_hex(span["parent_span_id"].as_str().unwrap()).unwrap(),
+            parent_span_is_remote: span["parent_is_remote"].as_bool().unwrap(),
+            span_kind: kind,
+            name: Cow::Owned(span["name"].as_str().unwrap().to_string()),
+            start_time: nanos("start_unix_nanos"),
+            end_time: nanos("end_unix_nanos"),
+            attributes,
+            dropped_attributes_count: 0,
+            events: SpanEvents::default(),
+            links: SpanLinks::default(),
+            status: match span["error"].as_str() {
+                Some(description) => Status::error(description.to_string()),
+                None => Status::Unset,
+            },
+            instrumentation_scope: InstrumentationScope::default(),
+        }
+    }
+
+    /// Runs the spans through a processor with these settings, and returns
+    /// the records it queued, as the JSON the telemetry thread would post.
+    fn fold(settings: Settings, spans: Vec<SpanData>) -> Vec<Json> {
+        let (telemetry, receiver) = for_tests(settings);
+        fold_with(&telemetry, &receiver, spans)
+    }
+
+    fn fold_with(
+        telemetry: &Telemetry,
+        receiver: &Receiver<Message>,
+        spans: Vec<SpanData>,
+    ) -> Vec<Json> {
+        let processor = FoldingProcessor::new(telemetry.clone());
+        for span in spans {
+            processor.on_end(span);
+        }
+
+        receiver
+            .try_iter()
+            .filter_map(|message| match message {
+                Message::Record(record) => Some(records::to_json(
+                    record,
+                    &test_identity("http://larabug.test"),
+                )),
+                Message::Flush(_) => None,
+            })
+            .collect()
+    }
+
+    fn request<'a>(records: &'a [Json], path: &str) -> &'a Json {
+        records
+            .iter()
+            .find(|record| record["path"] == path)
+            .unwrap_or_else(|| panic!("no request to {path} in {records:?}"))
+    }
+
+    #[test]
+    fn folds_a_request_with_its_queries_cache_calls_mail_and_outgoing_requests() {
+        let records = fold(test_settings(), fixture());
+        let orders = request(&records, "/orders");
+
+        assert_eq!(orders["method"], "GET");
+        assert_eq!(orders["route_path"], "/orders");
+        assert_eq!(orders["status_code"], 200);
+        assert_eq!(orders["sample_rate"], 1.0);
+        assert!(orders["duration_ms"].as_f64().unwrap() > 0.0);
+
+        // Every query, with literals already `?` and the same hash for the
+        // same statement, which is what LaraBug's N+1 detection reads.
+        assert_eq!(orders["queries"], 8);
+        let sql = orders["sql"].as_array().unwrap();
+        assert_eq!(sql.len(), 8);
+        assert_eq!(sql[0]["connection"], "sqlite");
+        let selects: Vec<&Json> = sql
+            .iter()
+            .filter(|query| query["sql"] == r#"select "name" from "customers" where "id" = ?"#)
+            .collect();
+        assert_eq!(selects.len(), 3);
+        assert_eq!(selects[0]["hash"], selects[2]["hash"]);
+        assert_eq!(selects[0]["hash"].as_str().unwrap().len(), 32);
+        assert!(
+            sql.iter()
+                .all(|query| query["start_ms"].as_f64().unwrap() >= 0.0)
+        );
+
+        assert_eq!(orders["cache_hits"], 1);
+        assert_eq!(orders["cache_misses"], 1);
+        let operations: Vec<&str> = orders["cache"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|call| call["op"].as_str().unwrap())
+            .collect();
+        assert_eq!(operations, ["miss", "write", "hit", "forget"]);
+        assert_eq!(orders["cache"][0]["key_prefix"], "customer:{int}:profile");
+
+        assert_eq!(orders["mail_sent"], 1);
+        assert_eq!(orders["mail"].as_array().unwrap().len(), 1);
+        assert_eq!(
+            orders["mail"][0]["mailable"],
+            "laravel::mail::message::Message"
+        );
+        assert_eq!(orders["mail"][0]["to_count"], 1);
+
+        // Each attempt is its own row, as each is its own span.
+        assert_eq!(orders["outgoing_requests"], 4);
+        let outgoing = orders["outgoing"].as_array().unwrap();
+        assert_eq!(
+            outgoing[0]["url"],
+            "https://payments.test/charges/{int}?token="
+        );
+        assert_eq!(outgoing[0]["host"], "payments.test");
+        assert_eq!(outgoing[0]["status_code"], 201);
+        assert_eq!(outgoing[1]["status_code"], 503);
+        // An answer, even a failed one, is not a failure to connect.
+        assert_eq!(outgoing[1]["failed"], 0);
+        assert_eq!(outgoing[2]["status_code"], 200);
+    }
+
+    #[test]
+    fn folds_a_failed_request_with_its_one_query() {
+        let records = fold(test_settings(), fixture());
+        let fails = request(&records, "/fails");
+
+        assert_eq!(fails["status_code"], 500);
+        assert_eq!(fails["queries"], 1);
+        assert_eq!(fails["sql"][0]["sql"], "select ?");
+        assert_eq!(fails["parent_trace_id"], "");
+    }
+
+    #[test]
+    fn folds_the_job_and_the_command_into_their_own_records() {
+        let records = fold(test_settings(), fixture());
+
+        let job = records
+            .iter()
+            .find(|record| record.get("job_class").is_some())
+            .expect("the job was recorded");
+        assert_eq!(job["job_class"], "larabug_capture::SendReceipt");
+        assert_eq!(job["queue"], "receipts");
+        assert_eq!(job["connection"], "memory");
+        assert_eq!(job["attempts"], 1);
+        // Without the framework's event, as on the `sync` connection, the
+        // span alone says it did not fail.
+        assert_eq!(job["status"], "completed");
+        assert_eq!(job["mail_sent"], 1);
+        assert_eq!(job["sample_rate"], 1.0);
+
+        let command = records
+            .iter()
+            .find(|record| record.get("command").is_some())
+            .expect("the command was recorded");
+        assert_eq!(command["command"], "report");
+        assert_eq!(command["exit_code"], 0);
+
+        // The job's cache call and mail are not counted as the request's.
+        assert_eq!(request(&records, "/orders")["mail_sent"], 1);
+        assert_eq!(records.len(), 4);
+    }
+
+    #[test]
+    fn takes_a_job_s_outcome_from_the_framework_s_event() {
+        for (outcome, status) in [
+            (JobOutcome::Released, Some("released")),
+            (JobOutcome::Failed, Some("failed")),
+            (JobOutcome::Completed, Some("completed")),
+            (JobOutcome::Skipped, None),
+        ] {
+            let (telemetry, receiver) = for_tests(test_settings());
+            telemetry.note_job_outcome("01a2571b-1218-7bce-b1d3-75bded5a6f37", 1, outcome);
+            let records = fold_with(&telemetry, &receiver, fixture());
+
+            let job = records
+                .iter()
+                .find(|record| record.get("job_class").is_some());
+            assert_eq!(
+                job.map(|job| job["status"].as_str().unwrap()),
+                status,
+                "{outcome:?}"
+            );
+            if outcome == JobOutcome::Failed {
+                assert!(job.unwrap()["failed_at"].is_string());
+            }
+        }
+    }
+
+    #[test]
+    fn samples_requests_and_always_keeps_a_5xx() {
+        let mut settings = test_settings();
+        settings.request_sample_rate = 0.0;
+        let records = fold(settings.clone(), fixture());
+
+        assert!(records.iter().all(|record| record["path"] != "/orders"));
+        // The failed request is kept, with its count but without the list
+        // of queries it did not keep, and says it stands for itself alone.
+        let fails = request(&records, "/fails");
+        assert_eq!(fails["sample_rate"], 1.0);
+        assert_eq!(fails["queries"], 1);
+        assert_eq!(fails["sql"].as_array().unwrap().len(), 0);
+
+        settings.request_exception_sample_rate = 0.0;
+        let records = fold(settings, fixture());
+        assert!(records.iter().all(|record| record.get("path").is_none()));
+    }
+
+    #[test]
+    fn sends_the_sample_rate_with_a_sampled_request() {
+        let mut settings = test_settings();
+        settings.request_sample_rate = 0.999_999;
+        let records = fold(settings, fixture());
+
+        assert_eq!(request(&records, "/orders")["sample_rate"], 0.999_999);
+    }
+
+    #[test]
+    fn samples_completed_jobs_but_never_a_failure() {
+        let mut settings = test_settings();
+        settings.job_sample_rate = 0.0;
+
+        let records = fold(settings.clone(), fixture());
+        assert!(
+            records
+                .iter()
+                .all(|record| record.get("job_class").is_none())
+        );
+
+        let (telemetry, receiver) = for_tests(settings);
+        telemetry.note_job_outcome(
+            "01a2571b-1218-7bce-b1d3-75bded5a6f37",
+            1,
+            JobOutcome::Failed,
+        );
+        let records = fold_with(&telemetry, &receiver, fixture());
+        let job = records
+            .iter()
+            .find(|record| record.get("job_class").is_some());
+        assert_eq!(job.unwrap()["sample_rate"], 1.0);
+    }
+
+    #[test]
+    fn sends_only_the_streams_that_are_on() {
+        let mut settings = test_settings();
+        settings.requests = false;
+        settings.jobs = false;
+        settings.commands = false;
+
+        assert!(fold(settings, fixture()).is_empty());
+    }
+
+    #[test]
+    fn keeps_each_list_to_its_cap_and_counts_on() {
+        let mut settings = test_settings();
+        settings.caps.queries = 2;
+        settings.caps.outgoing = 1;
+        let records = fold(settings, fixture());
+        let orders = request(&records, "/orders");
+
+        assert_eq!(orders["queries"], 8);
+        assert_eq!(orders["sql"].as_array().unwrap().len(), 2);
+        assert_eq!(orders["outgoing_requests"], 4);
+        assert_eq!(orders["outgoing"].as_array().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn leaves_out_the_scheduler_the_worker_and_commands_inside_other_work() {
+        let spans = fixture();
+        let report = spans
+            .iter()
+            .find(|span| span.name == "report")
+            .unwrap()
+            .clone();
+
+        let mut scheduler = report.clone();
+        scheduler.attributes = vec![
+            KeyValue::new("target", "laravel::console"),
+            KeyValue::new("command", "schedule:run"),
+        ];
+        let mut inside_a_task = report.clone();
+        inside_a_task.parent_span_id = SpanId::from_bytes((7_u64).to_be_bytes());
+
+        assert_eq!(fold(test_settings(), vec![report]).len(), 1);
+        assert!(fold(test_settings(), vec![scheduler]).is_empty());
+        assert!(fold(test_settings(), vec![inside_a_task]).is_empty());
+    }
+
+    #[test]
+    fn folds_a_query_inside_a_cache_call_into_the_request() {
+        let spans = fixture();
+        let request_span = spans
+            .iter()
+            .find(|span| span.name == "GET /fails")
+            .unwrap()
+            .clone();
+        let query = spans
+            .iter()
+            .find(|span| span.name == "SELECT")
+            .unwrap()
+            .clone();
+        let mut cache = spans
+            .iter()
+            .find(|span| span.name == "cache.put")
+            .unwrap()
+            .clone();
+
+        // A query run by a database cache store, inside the cache call.
+        cache.span_context = SpanContext::new(
+            request_span.span_context.trace_id(),
+            SpanId::from_bytes((99_u64).to_be_bytes()),
+            TraceFlags::SAMPLED,
+            false,
+            TraceState::default(),
+        );
+        cache.parent_span_id = request_span.span_context.span_id();
+        let mut nested = query;
+        nested.parent_span_id = SpanId::from_bytes((99_u64).to_be_bytes());
+
+        let records = fold(test_settings(), vec![nested, cache, request_span]);
+        let fails = request(&records, "/fails");
+        assert_eq!(fails["queries"], 1);
+        assert_eq!(fails["cache"].as_array().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn forgets_children_whose_parent_never_ends() {
+        let spans = fixture();
+        let mut orphan = spans
+            .iter()
+            .find(|span| span.name == "SELECT")
+            .unwrap()
+            .clone();
+        orphan.parent_span_id = SpanId::from_bytes((12345_u64).to_be_bytes());
+
+        let (telemetry, receiver) = for_tests(test_settings());
+        let processor = FoldingProcessor::new(telemetry);
+        processor.on_end(orphan);
+        assert!(receiver.try_iter().next().is_none());
+
+        let waiting: usize = processor
+            .waiting
+            .iter()
+            .map(|shard| shard.lock().unwrap().len())
+            .sum();
+        assert_eq!(waiting, 1);
+
+        // Once they waited too long, a sweep forgets them.
+        for shard in &processor.waiting {
+            for waiting in shard.lock().unwrap().values_mut() {
+                waiting.since = Instant::now() - LONGEST_WAIT - Duration::from_secs(1);
+            }
+        }
+        for _ in 0..SWEEP_EVERY * SHARDS {
+            processor.sweep_now_and_then();
+        }
+        let waiting: usize = processor
+            .waiting
+            .iter()
+            .map(|shard| shard.lock().unwrap().len())
+            .sum();
+        assert_eq!(waiting, 0);
     }
 }

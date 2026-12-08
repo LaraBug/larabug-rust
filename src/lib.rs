@@ -106,12 +106,24 @@ where
 }
 
 /// Waits until every queued report has been sent, or until `timeout` has
-/// passed. Returns whether the queue is empty.
+/// passed. Returns whether the queue is empty. With telemetry on, the
+/// telemetry waiting for its batch is posted too, within the same time.
 ///
 /// Only worth calling right before a process exits on purpose. The [`Guard`]
 /// does it for you when it is dropped.
 pub fn flush(timeout: Duration) -> bool {
-    client::flush(timeout)
+    let started = std::time::Instant::now();
+    let reports = client::flush(timeout);
+
+    #[cfg(feature = "telemetry")]
+    let telemetry = telemetry::flush(timeout.saturating_sub(started.elapsed()));
+    #[cfg(not(feature = "telemetry"))]
+    let telemetry = {
+        let _ = started;
+        true
+    };
+
+    reports && telemetry
 }
 
 /// Keeps the SDK's queue from being thrown away when the application exits.

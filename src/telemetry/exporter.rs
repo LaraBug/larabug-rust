@@ -35,7 +35,7 @@ use super::spans::FoldingProcessor;
 /// application's own exporter when it has one.
 pub(crate) fn provider(processor: FoldingProcessor, config: &Config) -> SdkTracerProvider {
     let mut builder = SdkTracerProvider::builder()
-        .with_sampler(opentelemetry_sdk::trace::Sampler::AlwaysOn)
+        .with_sampler(super::trace::Sampler)
         .with_resource(service_resource(config))
         .with_span_processor(processor);
 

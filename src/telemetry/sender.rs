@@ -111,6 +111,20 @@ impl Sender {
         Self { channel, counters }
     }
 
+    /// A sender whose records go to the test instead of a thread.
+    #[cfg(test)]
+    pub fn capture(queue_size: usize) -> (Self, Receiver<Message>) {
+        let (channel, receiver) = mpsc::sync_channel(queue_size.max(1));
+
+        (
+            Self {
+                channel,
+                counters: Arc::new(Counters::default()),
+            },
+            receiver,
+        )
+    }
+
     /// Queues a record. Never waits.
     pub fn send(&self, record: Record) {
         match self.channel.try_send(Message::Record(record)) {
@@ -508,5 +522,320 @@ impl Worker {
         self.failures_in_a_row = self.failures_in_a_row.saturating_add(1);
 
         wait
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::{BufRead, BufReader, Read, Write};
+    use std::net::{TcpListener, TcpStream};
+    use std::sync::Mutex;
+    use std::sync::mpsc::Receiver;
+    use std::time::SystemTime;
+
+    use serde_json::Map;
+    use tracing::Level;
+
+    use super::*;
+    use crate::telemetry::records::LogLine;
+    use crate::telemetry::test_identity;
+
+    /// A body LaraBug received.
+    struct Received {
+        body: Value,
+    }
+
+    /// A stand-in for LaraBug that answers each post with the next answer of
+    /// the script, and the last one forever after.
+    fn server(script: Vec<(u16, &'static str)>) -> (String, Receiver<Received>) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/api/log", listener.local_addr().unwrap());
+        let (sender, received) = mpsc::channel();
+        let script = Mutex::new(VecDeque::from(script));
+
+        std::thread::spawn(move || {
+            let mut last = (200, "");
+            for stream in listener.incoming().flatten() {
+                let Some(body) = read_body(&stream) else {
+                    continue;
+                };
+                let (status, headers) = {
+                    let mut script = script.lock().unwrap();
+                    if let Some(next) = script.pop_front() {
+                        last = next;
+                    }
+                    last
+                };
+                let _ = sender.send(Received { body });
+                let mut stream = &stream;
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 {status} X\r\n{headers}Content-Length: 2\r\nConnection: close\r\n\r\n{{}}"
+                );
+            }
+        });
+
+        (url, received)
+    }
+
+    fn read_body(stream: &TcpStream) -> Option<Value> {
+        let mut reader = BufReader::new(stream);
+        let mut length = 0;
+        loop {
+            let mut line = String::new();
+            if reader.read_line(&mut line).ok()? == 0 || line == "\r\n" {
+                break;
+            }
+            if let Some(value) = line.to_lowercase().strip_prefix("content-length:") {
+                length = value.trim().parse().ok()?;
+            }
+        }
+        let mut body = vec![0; length];
+        reader.read_exact(&mut body).ok()?;
+        serde_json::from_slice(&body).ok()
+    }
+
+    fn server_that_never_answers() -> String {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/api/log", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            let mut held = Vec::new();
+            for stream in listener.incoming().flatten() {
+                held.push(stream);
+            }
+        });
+        url
+    }
+
+    fn settings(batch_size: usize) -> BatchSettings {
+        BatchSettings {
+            request_batch_size: batch_size,
+            job_batch_size: batch_size,
+            command_batch_size: batch_size,
+            scheduled_task_batch_size: batch_size,
+            log_batch_size: batch_size,
+            interval: Duration::from_secs(60),
+            queue_size: 100,
+            timeout: Duration::from_secs(2),
+        }
+    }
+
+    fn line(message: &str) -> Record {
+        Record::Log(Box::new(LogLine {
+            level: Level::WARN,
+            target: "app".to_string(),
+            message: message.to_string(),
+            context: Map::new(),
+            ids: None,
+            occurred_at: SystemTime::now(),
+        }))
+    }
+
+    fn task() -> Record {
+        Record::ScheduledTask(Box::new(records::TaskRun {
+            ids: Default::default(),
+            name: "cleanup".to_string(),
+            expression: "* * * * *".to_string(),
+            status: records::TaskStatus::Ran,
+            duration: Duration::from_millis(3),
+            ran_at: SystemTime::now(),
+        }))
+    }
+
+    fn messages(received: &Receiver<Received>) -> Vec<String> {
+        received
+            .try_iter()
+            .flat_map(|received| {
+                received.body["logs"]
+                    .as_array()
+                    .cloned()
+                    .unwrap_or_default()
+                    .into_iter()
+                    .map(|line| line["message"].as_str().unwrap_or_default().to_string())
+            })
+            .collect()
+    }
+
+    #[test]
+    fn posts_a_batch_once_it_is_full_in_the_php_sdk_s_shape() {
+        let (url, received) = server(vec![]);
+        let sender = Sender::start(test_identity(&url), settings(2));
+
+        sender.send(line("one"));
+        sender.send(line("two"));
+
+        let batch = received.recv_timeout(Duration::from_secs(5)).unwrap().body;
+        assert_eq!(batch["type"], "logs_batch");
+        assert_eq!(batch["project"], "project-key");
+        assert_eq!(batch["count"], 2);
+        assert_eq!(batch["additional"], serde_json::json!([]));
+        assert_eq!(batch["logs"][0]["message"], "one");
+        assert_eq!(batch["logs"][1]["environment"], "testing");
+    }
+
+    #[test]
+    fn posts_a_batch_that_waited_long_enough_even_when_it_is_not_full() {
+        let (url, received) = server(vec![]);
+        let mut settings = settings(100);
+        settings.interval = Duration::from_millis(100);
+        let sender = Sender::start(test_identity(&url), settings);
+
+        sender.send(line("alone"));
+
+        let batch = received.recv_timeout(Duration::from_secs(5)).unwrap().body;
+        assert_eq!(batch["count"], 1);
+    }
+
+    #[test]
+    fn posts_each_stream_in_its_own_batch() {
+        let (url, received) = server(vec![]);
+        let sender = Sender::start(test_identity(&url), settings(100));
+
+        sender.send(line("one"));
+        sender.send(task());
+        assert!(sender.flush(Duration::from_secs(5)));
+
+        let mut types: Vec<String> = received
+            .try_iter()
+            .map(|received| received.body["type"].as_str().unwrap().to_string())
+            .collect();
+        types.sort();
+        assert_eq!(types, ["logs_batch", "scheduled_tasks_batch"]);
+    }
+
+    #[test]
+    fn drops_records_when_the_queue_is_full_without_waiting() {
+        let mut settings = settings(1);
+        settings.queue_size = 1;
+        let sender = Sender::start(test_identity(&server_that_never_answers()), settings);
+
+        let started = Instant::now();
+        for index in 0..1000 {
+            sender.send(line(&index.to_string()));
+        }
+
+        assert!(started.elapsed() < Duration::from_millis(200));
+        assert!(sender.counters.dropped.load(Ordering::Relaxed) > 900);
+    }
+
+    #[test]
+    fn a_flush_gives_up_at_its_deadline_when_larabug_does_not_answer() {
+        let sender = Sender::start(test_identity(&server_that_never_answers()), settings(100));
+        sender.send(line("stuck"));
+
+        let started = Instant::now();
+        let flushed = sender.flush(Duration::from_millis(300));
+
+        assert!(!flushed);
+        assert!(started.elapsed() < Duration::from_secs(1));
+    }
+
+    #[test]
+    fn a_402_holds_everything_and_drops_what_arrives_meanwhile() {
+        let (url, received) = server(vec![(402, "Retry-After: 120\r\n")]);
+        let sender = Sender::start(test_identity(&url), settings(1));
+
+        sender.send(line("refused"));
+        assert!(sender.flush(Duration::from_secs(5)));
+        sender.send(line("held"));
+        sender.send(task());
+        assert!(sender.flush(Duration::from_secs(5)));
+
+        assert_eq!(messages(&received), ["refused"]);
+        assert_eq!(sender.counters.dropped.load(Ordering::Relaxed), 3);
+    }
+
+    #[test]
+    fn a_429_keeps_the_batch_and_sends_it_once_the_wait_is_over() {
+        let (url, received) = server(vec![(429, "Retry-After: 1\r\n"), (200, "")]);
+        let sender = Sender::start(test_identity(&url), settings(1));
+
+        sender.send(line("again"));
+        assert!(sender.flush(Duration::from_secs(5)));
+        assert_eq!(messages(&received), ["again"]);
+
+        // Nothing goes while LaraBug asked to wait.
+        sender.send(line("later"));
+        assert!(sender.flush(Duration::from_secs(5)));
+        assert!(messages(&received).is_empty());
+
+        std::thread::sleep(Duration::from_millis(1100));
+        assert!(sender.flush(Duration::from_secs(5)));
+        assert_eq!(messages(&received), ["again", "later"]);
+        assert_eq!(sender.counters.dropped.load(Ordering::Relaxed), 0);
+    }
+
+    #[test]
+    fn a_403_stops_only_the_stream_it_refused() {
+        let (url, received) = server(vec![(403, ""), (200, "")]);
+        let sender = Sender::start(test_identity(&url), settings(1));
+
+        sender.send(line("logs are off"));
+        assert!(sender.flush(Duration::from_secs(5)));
+        sender.send(line("still off"));
+        sender.send(task());
+        assert!(sender.flush(Duration::from_secs(5)));
+
+        let types: Vec<String> = received
+            .try_iter()
+            .map(|received| received.body["type"].as_str().unwrap().to_string())
+            .collect();
+        assert_eq!(types, ["logs_batch", "scheduled_tasks_batch"]);
+    }
+
+    #[test]
+    fn a_5xx_keeps_the_batch_and_backs_off() {
+        let (url, received) = server(vec![(503, "Retry-After: 1\r\n"), (200, "")]);
+        let sender = Sender::start(test_identity(&url), settings(1));
+
+        sender.send(line("down"));
+        assert!(sender.flush(Duration::from_secs(5)));
+        assert_eq!(messages(&received), ["down"]);
+
+        assert!(sender.flush(Duration::from_secs(5)));
+        assert!(messages(&received).is_empty(), "it waited");
+
+        std::thread::sleep(Duration::from_millis(1100));
+        assert!(sender.flush(Duration::from_secs(5)));
+        assert_eq!(messages(&received), ["down"]);
+    }
+
+    #[test]
+    fn a_batch_that_is_not_understood_is_dropped_and_the_next_goes() {
+        let (url, received) = server(vec![(422, ""), (200, "")]);
+        let sender = Sender::start(test_identity(&url), settings(1));
+
+        sender.send(line("bad"));
+        sender.send(line("good"));
+        assert!(sender.flush(Duration::from_secs(5)));
+
+        assert_eq!(messages(&received), ["bad", "good"]);
+        assert_eq!(sender.counters.dropped.load(Ordering::Relaxed), 1);
+    }
+
+    #[test]
+    fn keeps_at_most_ten_batches_while_it_waits() {
+        let (url, _received) = server(vec![(429, "Retry-After: 60\r\n")]);
+        let sender = Sender::start(test_identity(&url), settings(2));
+
+        for index in 0..30 {
+            sender.send(line(&index.to_string()));
+        }
+        assert!(sender.flush(Duration::from_secs(5)));
+
+        // Two went out and came back; twenty are kept; the oldest ten went.
+        assert_eq!(sender.counters.dropped.load(Ordering::Relaxed), 10);
+    }
+
+    #[test]
+    fn backs_off_twice_as_long_after_each_failure_up_to_five_minutes() {
+        let mut worker = Worker::new(
+            test_identity("http://127.0.0.1:9"),
+            settings(1),
+            Arc::default(),
+        );
+        let waits: Vec<u64> = (0..9).map(|_| worker.back_off().as_secs()).collect();
+
+        assert_eq!(waits, [5, 10, 20, 40, 80, 160, 300, 300, 300]);
     }
 }

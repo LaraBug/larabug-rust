@@ -194,6 +194,62 @@ pub(crate) fn start(
     exporter::provider(spans::FoldingProcessor::new(telemetry), app_config)
 }
 
+/// A telemetry for tests, whose records come out of the returned receiver.
+#[cfg(test)]
+pub(crate) fn for_tests(
+    settings: Settings,
+) -> (Telemetry, std::sync::mpsc::Receiver<sender::Message>) {
+    let (sender, receiver) = Sender::capture(10_000);
+    let telemetry = Telemetry {
+        inner: Arc::new(Inner {
+            settings,
+            sender,
+            outcomes: Mutex::new(HashMap::new()),
+            details: Mutex::new(HashMap::new()),
+        }),
+    };
+
+    (telemetry, receiver)
+}
+
+/// Settings for tests: every stream on, everything kept.
+#[cfg(test)]
+pub(crate) fn test_settings() -> Settings {
+    Settings {
+        requests: true,
+        request_sample_rate: 1.0,
+        request_exception_sample_rate: 1.0,
+        caps: Caps::default(),
+        jobs: true,
+        job_sample_rate: 1.0,
+        commands: true,
+        scheduled_tasks: true,
+        batch: BatchSettings {
+            request_batch_size: 100,
+            job_batch_size: 50,
+            command_batch_size: 20,
+            scheduled_task_batch_size: 20,
+            log_batch_size: 50,
+            interval: Duration::from_secs(10),
+            queue_size: 10_000,
+            timeout: Duration::from_secs(5),
+        },
+    }
+}
+
+/// The identity of the test application.
+#[cfg(test)]
+pub(crate) fn test_identity(url: &str) -> Identity {
+    Identity {
+        url: url.to_string(),
+        login_key: "login-key".to_string(),
+        project_key: "project-key".to_string(),
+        environment: "testing".to_string(),
+        release: Some("1.4.2".to_string()),
+        host: "web-1".to_string(),
+    }
+}
+
 /// Posts what is waiting, for up to `timeout`. Called when the application
 /// shuts down.
 pub(crate) fn flush(timeout: Duration) -> bool {
@@ -272,13 +328,13 @@ impl Telemetry {
             .remove(&span)
     }
 
-    /// Whether the queries, cache calls and outgoing requests of this trace
-    /// are kept in detail, decided by the trace id, the same way for every
-    /// span of the trace. Mail is always kept: it is rare, and jobs and
+    /// Whether the queries, cache calls and outgoing requests of a piece of
+    /// work are kept in detail, decided by its roll, the same way for every
+    /// span of it. Mail is always kept: it is rare, and jobs and
     /// commands send it too.
-    fn keeps_detail(&self, trace: opentelemetry::trace::TraceId) -> bool {
+    fn keeps_detail(&self, roll: f64) -> bool {
         let settings = self.settings();
-        settings.requests && trace::roll(trace) < settings.request_sample_rate
+        settings.requests && kept(roll, settings.request_sample_rate)
     }
 }
 

@@ -1171,17 +1171,14 @@ fn note_trace_id(id: &Id, work: &Arc<Mutex<Work>>) {
         let span = context.span();
         let span_context = span.span_context();
 
-        span_context
-            .is_valid()
-            .then(|| (span_context.trace_id(), span_context.span_id()))
+        span_context.is_valid().then(|| span_context.clone())
     });
 
-    if let (Some((trace, span)), Ok(mut work)) = (spot, work.try_lock()) {
-        let continued = crate::telemetry::trace::CONTINUED.contains(span);
-        let ids = crate::telemetry::trace::ids(trace, span, continued);
+    if let (Some(span), Ok(mut work)) = (spot, work.try_lock()) {
+        let ids = crate::telemetry::trace::ids_of(&span);
         work.trace_id = Some(ids.trace_id);
         work.parent_trace_id = ids.parent_trace_id;
-        work.otel_span = Some(span);
+        work.otel_span = Some(span.span_id());
     }
 }
 

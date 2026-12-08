@@ -14,12 +14,12 @@
 
 use std::time::{Duration, SystemTime};
 
-use opentelemetry::trace::{SpanId, TraceId};
+use opentelemetry::trace::SpanId;
 use serde_json::{Map, Value, json};
 use tracing::Level;
 
 use super::normalise::{self, truncate};
-use super::trace::{self, Ids};
+use super::trace::Ids;
 use super::{Identity, time};
 use crate::mask;
 
@@ -93,17 +93,19 @@ impl Record {
     }
 }
 
-/// Where a span of work sits in its trace, for its LaraBug ids.
-#[derive(Debug, Clone, Copy)]
+/// Where a span of work sits in its trace: its OpenTelemetry trace and span,
+/// for sampling and for the middleware's details, and LaraBug's ids.
+#[derive(Debug, Clone)]
 pub(crate) struct TraceSpot {
-    pub trace: TraceId,
+    /// The piece of work's sampling roll, between 0 and 1.
+    pub roll: f64,
     pub span: SpanId,
-    pub continues_remote_trace: bool,
+    pub ids: Ids,
 }
 
 impl TraceSpot {
     fn ids(self) -> Ids {
-        trace::ids(self.trace, self.span, self.continues_remote_trace)
+        self.ids
     }
 }
 
@@ -712,4 +714,230 @@ fn log_json(line: LogLine, identity: &Identity) -> Value {
         "environment": identity.environment,
         "release": identity.release.clone().unwrap_or_default(),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::UNIX_EPOCH;
+
+    use opentelemetry::trace::SpanId;
+
+    use super::*;
+    use crate::telemetry::test_identity;
+
+    fn at(milliseconds: u64) -> SystemTime {
+        UNIX_EPOCH + Duration::from_millis(1_796_400_000_000 + milliseconds)
+    }
+
+    fn spot() -> TraceSpot {
+        TraceSpot {
+            roll: 0.5,
+            span: SpanId::from_bytes([2; 8]),
+            ids: Ids {
+                trace_id: "0af76519-16cd-43dd-8448-eb211c80319c".to_string(),
+                parent_trace_id: Some("4bf92f35-77b3-4da6-a3ce-929d0e0e4736".to_string()),
+            },
+        }
+    }
+
+    fn request(details: Option<RequestDetails>) -> Value {
+        let mut children = Children::default();
+        children.add_query(
+            Query {
+                sql: "select * from users where id in (?, ?, ?)".to_string(),
+                system: "postgresql".to_string(),
+                started_at: at(2),
+                duration: Duration::from_micros(1500),
+            },
+            Caps::default(),
+            true,
+        );
+
+        to_json(
+            Record::Request(Box::new(RequestRun {
+                spot: spot(),
+                started_at: at(0),
+                duration: Duration::from_micros(12_345),
+                method: "post".to_string(),
+                route: Some("/password/reset/{token}".to_string()),
+                path: "/password/reset/8f2c9d".to_string(),
+                status: 200,
+                sample_rate: 0.1,
+                children,
+                details,
+            })),
+            &test_identity("http://larabug.test"),
+        )
+    }
+
+    #[test]
+    fn writes_a_request_as_the_php_sdk_does() {
+        let record = request(None);
+
+        assert_eq!(record["timestamp"], "2026-12-04 16:00:00.000");
+        assert_eq!(record["method"], "POST");
+        assert_eq!(record["route_path"], "/password/reset/{token}");
+        assert_eq!(record["duration_ms"], 12.345);
+        assert_eq!(record["sample_rate"], 0.1);
+        assert_eq!(record["trace_id"], "0af76519-16cd-43dd-8448-eb211c80319c");
+        assert_eq!(
+            record["parent_trace_id"],
+            "4bf92f35-77b3-4da6-a3ce-929d0e0e4736"
+        );
+        assert_eq!(record["host"], "web-1");
+        assert_eq!(record["release"], "1.4.2");
+        assert_eq!(record["headers"], "");
+        assert_eq!(record["queries"], 1);
+        assert_eq!(
+            record["sql"][0]["sql"],
+            "select * from users where id in (...?)"
+        );
+        assert_eq!(record["sql"][0]["connection"], "postgresql");
+        assert_eq!(record["sql"][0]["start_ms"], 2.0);
+        assert_eq!(record["sql"][0]["duration_ms"], 1.5);
+        assert_eq!(record["terminating_ms"], 0.0);
+        assert_eq!(record["jobs_queued"], 0);
+    }
+
+    #[test]
+    fn masks_a_request_as_an_error_report_is_masked() {
+        let mut headers = Map::new();
+        headers.insert("authorization".into(), "Bearer s3cr3t".into());
+        headers.insert("cookie".into(), "session=abc".into());
+        headers.insert("x-csrf-token".into(), "def".into());
+        headers.insert("accept".into(), "application/json".into());
+
+        let record = request(Some(RequestDetails {
+            url: "https://shop.test/password/reset/8f2c9d?email=ada%40example.com&page=2"
+                .to_string(),
+            ip: "10.0.0.7".to_string(),
+            user_agent: "curl/8".to_string(),
+            headers,
+            request_size: 12,
+            response_size: 34,
+            user_identifier: "7".to_string(),
+        }));
+
+        // A secret route parameter, as in an error report's URL.
+        assert_eq!(record["path"], "/password/reset/***");
+        // Only the names of the query parameters, never their values.
+        assert_eq!(record["query_keys"], "email,page");
+        let headers: Value = serde_json::from_str(record["headers"].as_str().unwrap()).unwrap();
+        assert_eq!(headers["authorization"], "***");
+        assert_eq!(headers["cookie"], "***");
+        assert_eq!(headers["x-csrf-token"], "***");
+        assert_eq!(headers["accept"], "application/json");
+        assert_eq!(record["ip"], "10.0.0.7");
+        assert_eq!(record["user_identifier"], "7");
+        assert_eq!(record["request_size"], 12);
+        assert!(!record.to_string().contains("s3cr3t"));
+        assert!(!record.to_string().contains("8f2c9d"));
+        assert!(!record.to_string().contains("ada%40"));
+    }
+
+    #[test]
+    fn masks_a_log_line_s_message_and_fields() {
+        let mut context = Map::new();
+        context.insert("password".into(), "hunter2".into());
+        context.insert(
+            "nested".into(),
+            serde_json::json!({ "api_key": "k", "order": 7 }),
+        );
+
+        let record = to_json(
+            Record::Log(Box::new(LogLine {
+                level: Level::ERROR,
+                target: "app::billing".to_string(),
+                message: "could not reach postgres://app:pa55@db/app with token=abc".to_string(),
+                context,
+                ids: Some(spot().ids),
+                occurred_at: at(123),
+            })),
+            &test_identity("http://larabug.test"),
+        );
+
+        assert_eq!(record["timestamp"], "2026-12-04T16:00:00.123+00:00");
+        assert_eq!(record["level"], "error");
+        assert_eq!(record["channel"], "app::billing");
+        assert_eq!(
+            record["message"],
+            "could not reach postgres://app:***@db/app with token=***"
+        );
+        assert_eq!(record["context"]["password"], "***");
+        assert_eq!(record["context"]["nested"]["api_key"], "***");
+        assert_eq!(record["context"]["nested"]["order"], 7);
+        assert_eq!(record["trace_id"], "0af76519-16cd-43dd-8448-eb211c80319c");
+    }
+
+    #[test]
+    fn names_a_log_line_without_a_message_by_its_target() {
+        let record = to_json(
+            Record::Log(Box::new(LogLine {
+                level: Level::WARN,
+                target: "app::orders".to_string(),
+                message: "  ".to_string(),
+                context: Map::new(),
+                ids: None,
+                occurred_at: at(0),
+            })),
+            &test_identity("http://larabug.test"),
+        );
+
+        assert_eq!(record["message"], "app::orders");
+        assert_eq!(record["level"], "warning");
+        assert_eq!(record["trace_id"], "");
+    }
+
+    #[test]
+    fn writes_the_times_of_commands_tasks_and_jobs_as_the_php_sdk_does() {
+        let identity = test_identity("http://larabug.test");
+        let command = to_json(
+            Record::Command(Box::new(CommandRun {
+                spot: spot(),
+                started_at: at(500),
+                duration: Duration::from_millis(5),
+                name: "orders:prune".to_string(),
+                exit_code: -1,
+                children: Children::default(),
+            })),
+            &identity,
+        );
+        assert_eq!(command["started_at"], "2026-12-04 16:00:00");
+        // The server keeps exit codes of 0 and up.
+        assert_eq!(command["exit_code"], 0);
+
+        let job = to_json(
+            Record::Job(Box::new(JobRun {
+                spot: spot(),
+                started_at: at(0),
+                ended_at: at(1500),
+                duration: Duration::from_millis(1500),
+                name: "app::jobs::SendReceipt".to_string(),
+                id: Some("01a2".to_string()),
+                connection: "redis".to_string(),
+                queue: "receipts".to_string(),
+                attempt: 2,
+                status: JobStatus::Released,
+                sample_rate: 1.0,
+                children: Children::default(),
+            })),
+            &identity,
+        );
+        assert_eq!(job["reserved_at"], "2026-12-04T16:00:00+00:00");
+        assert_eq!(job["available_at"], "2026-12-04T16:00:01+00:00");
+        assert_eq!(job["status"], "released");
+        assert_eq!(job["attempts"], 2);
+        assert!(job.get("completed_at").is_none());
+    }
+
+    #[test]
+    fn a_batch_carries_its_type_its_records_and_their_count() {
+        let identity = test_identity("http://larabug.test");
+        let mut body = batch_body(Stream::Requests, vec![serde_json::json!({})], &identity);
+
+        assert_eq!(body["type"], "requests_batch");
+        assert_eq!(body["count"], 1);
+        assert!(body.get("additional").is_none());
+        assert_eq!(take_records(Stream::Requests, &mut body).len(), 1);
+    }
 }

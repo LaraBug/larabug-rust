@@ -1,0 +1,492 @@
+[
+  {
+    "name": "CREATE customers",
+    "kind": "Client",
+    "trace_id": "4bf92f3577b34da6a3ce929d0e0e4736",
+    "span_id": "fcfe6376434bf242",
+    "parent_span_id": "3015f9997c55b5d3",
+    "parent_is_remote": false,
+    "start_unix_nanos": "1796757721617251000",
+    "end_unix_nanos": "1796757721620548000",
+    "error": null,
+    "attributes": {
+      "target": "laravel::db",
+      "db.system.name": "sqlite",
+      "db.query.text": "create table \"customers\" (\"id\" integer primary key, \"name\" text)",
+      "db.operation.name": "CREATE",
+      "db.collection.name": "customers"
+    }
+  },
+  {
+    "name": "INSERT customers",
+    "kind": "Client",
+    "trace_id": "4bf92f3577b34da6a3ce929d0e0e4736",
+    "span_id": "6808a6f709bd414b",
+    "parent_span_id": "3015f9997c55b5d3",
+    "parent_is_remote": false,
+    "start_unix_nanos": "1796757721620596000",
+    "end_unix_nanos": "1796757721620848000",
+    "error": null,
+    "attributes": {
+      "target": "laravel::db",
+      "db.system.name": "sqlite",
+      "db.query.text": "insert into \"customers\" (\"id\", \"name\") values (?, ?)",
+      "db.operation.name": "INSERT",
+      "db.collection.name": "customers"
+    }
+  },
+  {
+    "name": "INSERT customers",
+    "kind": "Client",
+    "trace_id": "4bf92f3577b34da6a3ce929d0e0e4736",
+    "span_id": "96df8eeefb6783f4",
+    "parent_span_id": "3015f9997c55b5d3",
+    "parent_is_remote": false,
+    "start_unix_nanos": "1796757721620894000",
+    "end_unix_nanos": "1796757721621113000",
+    "error": null,
+    "attributes": {
+      "target": "laravel::db",
+      "db.system.name": "sqlite",
+      "db.query.text": "insert into \"customers\" (\"id\", \"name\") values (?, ?)",
+      "db.operation.name": "INSERT",
+      "db.collection.name": "customers"
+    }
+  },
+  {
+    "name": "INSERT customers",
+    "kind": "Client",
+    "trace_id": "4bf92f3577b34da6a3ce929d0e0e4736",
+    "span_id": "1c5e30c50458aa6a",
+    "parent_span_id": "3015f9997c55b5d3",
+    "parent_is_remote": false,
+    "start_unix_nanos": "1796757721621138000",
+    "end_unix_nanos": "1796757721621307000",
+    "error": null,
+    "attributes": {
+      "target": "laravel::db",
+      "db.system.name": "sqlite",
+      "db.query.text": "insert into \"customers\" (\"id\", \"name\") values (?, ?)",
+      "db.operation.name": "INSERT",
+      "db.collection.name": "customers"
+    }
+  },
+  {
+    "name": "SELECT customers",
+    "kind": "Client",
+    "trace_id": "4bf92f3577b34da6a3ce929d0e0e4736",
+    "span_id": "7f08d4be1a79870a",
+    "parent_span_id": "3015f9997c55b5d3",
+    "parent_is_remote": false,
+    "start_unix_nanos": "1796757721621332000",
+    "end_unix_nanos": "1796757721621574000",
+    "error": null,
+    "attributes": {
+      "target": "laravel::db",
+      "db.system.name": "sqlite",
+      "db.query.text": "select \"name\" from \"customers\" where \"id\" = ?",
+      "db.operation.name": "SELECT",
+      "db.collection.name": "customers"
+    }
+  },
+  {
+    "name": "SELECT customers",
+    "kind": "Client",
+    "trace_id": "4bf92f3577b34da6a3ce929d0e0e4736",
+    "span_id": "17e30fad6eafb598",
+    "parent_span_id": "3015f9997c55b5d3",
+    "parent_is_remote": false,
+    "start_unix_nanos": "1796757721621603000",
+    "end_unix_nanos": "1796757721621788000",
+    "error": null,
+    "attributes": {
+      "target": "laravel::db",
+      "db.system.name": "sqlite",
+      "db.query.text": "select \"name\" from \"customers\" where \"id\" = ?",
+      "db.operation.name": "SELECT",
+      "db.collection.name": "customers"
+    }
+  },
+  {
+    "name": "SELECT customers",
+    "kind": "Client",
+    "trace_id": "4bf92f3577b34da6a3ce929d0e0e4736",
+    "span_id": "19dd6ed34007292b",
+    "parent_span_id": "3015f9997c55b5d3",
+    "parent_is_remote": false,
+    "start_unix_nanos": "1796757721621811000",
+    "end_unix_nanos": "1796757721621973000",
+    "error": null,
+    "attributes": {
+      "target": "laravel::db",
+      "db.system.name": "sqlite",
+      "db.query.text": "select \"name\" from \"customers\" where \"id\" = ?",
+      "db.operation.name": "SELECT",
+      "db.collection.name": "customers"
+    }
+  },
+  {
+    "name": "SELECT missing_table",
+    "kind": "Client",
+    "trace_id": "4bf92f3577b34da6a3ce929d0e0e4736",
+    "span_id": "03c04e1f7e0e49ce",
+    "parent_span_id": "3015f9997c55b5d3",
+    "parent_is_remote": false,
+    "start_unix_nanos": "1796757721621992000",
+    "end_unix_nanos": "1796757721622218000",
+    "error": "database error 1",
+    "attributes": {
+      "target": "laravel::db",
+      "db.system.name": "sqlite",
+      "db.query.text": "select * from missing_table",
+      "db.operation.name": "SELECT",
+      "db.collection.name": "missing_table",
+      "error.type": "1",
+      "db.response.status_code": "1"
+    }
+  },
+  {
+    "name": "cache.get",
+    "kind": "Client",
+    "trace_id": "4bf92f3577b34da6a3ce929d0e0e4736",
+    "span_id": "eeb3589fcf26e1db",
+    "parent_span_id": "3015f9997c55b5d3",
+    "parent_is_remote": false,
+    "start_unix_nanos": "1796757721622356000",
+    "end_unix_nanos": "1796757721622405000",
+    "error": null,
+    "attributes": {
+      "target": "laravel::cache",
+      "cache.store": "memory",
+      "cache.key": "customer:8213:profile",
+      "cache.hit": false
+    }
+  },
+  {
+    "name": "cache.put",
+    "kind": "Client",
+    "trace_id": "4bf92f3577b34da6a3ce929d0e0e4736",
+    "span_id": "7022cec4338cd281",
+    "parent_span_id": "3015f9997c55b5d3",
+    "parent_is_remote": false,
+    "start_unix_nanos": "1796757721622674000",
+    "end_unix_nanos": "1796757721622740000",
+    "error": null,
+    "attributes": {
+      "target": "laravel::cache",
+      "cache.store": "memory",
+      "cache.key": "customer:8213:profile"
+    }
+  },
+  {
+    "name": "cache.get",
+    "kind": "Client",
+    "trace_id": "4bf92f3577b34da6a3ce929d0e0e4736",
+    "span_id": "da8ac5e46590f83d",
+    "parent_span_id": "3015f9997c55b5d3",
+    "parent_is_remote": false,
+    "start_unix_nanos": "1796757721622760000",
+    "end_unix_nanos": "1796757721622801000",
+    "error": null,
+    "attributes": {
+      "target": "laravel::cache",
+      "cache.store": "memory",
+      "cache.key": "customer:8213:profile",
+      "cache.hit": true
+    }
+  },
+  {
+    "name": "cache.remove",
+    "kind": "Client",
+    "trace_id": "4bf92f3577b34da6a3ce929d0e0e4736",
+    "span_id": "8908e15dd58ec3ad",
+    "parent_span_id": "3015f9997c55b5d3",
+    "parent_is_remote": false,
+    "start_unix_nanos": "1796757721622846000",
+    "end_unix_nanos": "1796757721622883000",
+    "error": null,
+    "attributes": {
+      "target": "laravel::cache",
+      "cache.store": "memory",
+      "cache.key": "customer:8213:profile"
+    }
+  },
+  {
+    "name": "mail.render",
+    "kind": "Internal",
+    "trace_id": "4bf92f3577b34da6a3ce929d0e0e4736",
+    "span_id": "569fa98beb90715e",
+    "parent_span_id": "3015f9997c55b5d3",
+    "parent_is_remote": false,
+    "start_unix_nanos": "1796757721622987000",
+    "end_unix_nanos": "1796757721623138000",
+    "error": null,
+    "attributes": {
+      "target": "laravel::mail",
+      "mail.mailable": "laravel::mail::message::Message",
+      "mail.message.id": "01a2571b-1216-7883-a08c-a74e9aec9816"
+    }
+  },
+  {
+    "name": "mail.send",
+    "kind": "Client",
+    "trace_id": "4bf92f3577b34da6a3ce929d0e0e4736",
+    "span_id": "cf7b423980872e50",
+    "parent_span_id": "3015f9997c55b5d3",
+    "parent_is_remote": false,
+    "start_unix_nanos": "1796757721623162000",
+    "end_unix_nanos": "1796757721623198000",
+    "error": null,
+    "attributes": {
+      "target": "laravel::mail",
+      "mail.mailer": "log",
+      "mail.transport": "log",
+      "mail.message.id": "01a2571b-1216-7883-a08c-a74e9aec9816",
+      "mail.recipients": 1
+    }
+  },
+  {
+    "name": "POST",
+    "kind": "Client",
+    "trace_id": "4bf92f3577b34da6a3ce929d0e0e4736",
+    "span_id": "2f44318d63c73c67",
+    "parent_span_id": "3015f9997c55b5d3",
+    "parent_is_remote": false,
+    "start_unix_nanos": "1796757721623535000",
+    "end_unix_nanos": "1796757721623613000",
+    "error": null,
+    "attributes": {
+      "target": "laravel::http::client",
+      "method": "POST",
+      "url": "https://payments.test/charges/42",
+      "http.request.method": "POST",
+      "url.full": "https://payments.test/charges/42?token=REDACTED",
+      "server.address": "payments.test",
+      "server.port": 443,
+      "status": "201",
+      "http.response.status_code": 201
+    }
+  },
+  {
+    "name": "GET",
+    "kind": "Client",
+    "trace_id": "4bf92f3577b34da6a3ce929d0e0e4736",
+    "span_id": "5e69c666d6eb133d",
+    "parent_span_id": "3015f9997c55b5d3",
+    "parent_is_remote": false,
+    "start_unix_nanos": "1796757721623679000",
+    "end_unix_nanos": "1796757721623731000",
+    "error": "HTTP 503",
+    "attributes": {
+      "target": "laravel::http::client",
+      "method": "GET",
+      "url": "https://flaky.test/status",
+      "http.request.method": "GET",
+      "url.full": "https://flaky.test/status",
+      "server.address": "flaky.test",
+      "server.port": 443,
+      "status": "503",
+      "http.response.status_code": 503,
+      "error.type": "503"
+    }
+  },
+  {
+    "name": "GET",
+    "kind": "Client",
+    "trace_id": "4bf92f3577b34da6a3ce929d0e0e4736",
+    "span_id": "03bdca38f1ea8fc4",
+    "parent_span_id": "3015f9997c55b5d3",
+    "parent_is_remote": false,
+    "start_unix_nanos": "1796757721623795000",
+    "end_unix_nanos": "1796757721623837000",
+    "error": null,
+    "attributes": {
+      "target": "laravel::http::client",
+      "method": "GET",
+      "url": "https://flaky.test/status",
+      "http.request.method": "GET",
+      "http.request.resend_count": 1,
+      "url.full": "https://flaky.test/status",
+      "server.address": "flaky.test",
+      "server.port": 443,
+      "status": "200",
+      "http.response.status_code": 200
+    }
+  },
+  {
+    "name": "GET",
+    "kind": "Client",
+    "trace_id": "4bf92f3577b34da6a3ce929d0e0e4736",
+    "span_id": "9fecf647e89b54a3",
+    "parent_span_id": "3015f9997c55b5d3",
+    "parent_is_remote": false,
+    "start_unix_nanos": "1796757721623947000",
+    "end_unix_nanos": "1796757721623989000",
+    "error": null,
+    "attributes": {
+      "target": "laravel::http::client",
+      "method": "GET",
+      "url": "http://127.0.0.1:9/down",
+      "http.request.method": "GET",
+      "url.full": "http://127.0.0.1:9/down",
+      "server.address": "127.0.0.1",
+      "server.port": 9,
+      "status": "200",
+      "http.response.status_code": 200
+    }
+  },
+  {
+    "name": "GET /orders",
+    "kind": "Server",
+    "trace_id": "4bf92f3577b34da6a3ce929d0e0e4736",
+    "span_id": "3015f9997c55b5d3",
+    "parent_span_id": "00f067aa0ba902b7",
+    "parent_is_remote": true,
+    "start_unix_nanos": "1796757721616360000",
+    "end_unix_nanos": "1796757721625110000",
+    "error": null,
+    "attributes": {
+      "target": "laravel::request",
+      "id": "79fdaba9786a0fc68e75920923e64611",
+      "method": "GET",
+      "path": "/orders",
+      "http.request.method": "GET",
+      "url.path": "/orders",
+      "url.scheme": "http",
+      "route": "/orders",
+      "http.route": "/orders",
+      "http.response.status_code": 200
+    }
+  },
+  {
+    "name": "SELECT",
+    "kind": "Client",
+    "trace_id": "406dddb37b22c618defe6d786ff42017",
+    "span_id": "f3d2cf431c215062",
+    "parent_span_id": "a7be27c230bcd930",
+    "parent_is_remote": false,
+    "start_unix_nanos": "1796757721625516000",
+    "end_unix_nanos": "1796757721626011000",
+    "error": null,
+    "attributes": {
+      "target": "laravel::db",
+      "db.system.name": "sqlite",
+      "db.query.text": "select ?",
+      "db.operation.name": "SELECT"
+    }
+  },
+  {
+    "name": "GET /fails",
+    "kind": "Server",
+    "trace_id": "406dddb37b22c618defe6d786ff42017",
+    "span_id": "a7be27c230bcd930",
+    "parent_span_id": "0000000000000000",
+    "parent_is_remote": false,
+    "start_unix_nanos": "1796757721625315000",
+    "end_unix_nanos": "1796757721626534000",
+    "error": "the refund gateway timed out",
+    "attributes": {
+      "target": "laravel::request",
+      "id": "1e8d8ab9cfc3d572c55210b6a0eb2f83",
+      "method": "GET",
+      "path": "/fails",
+      "http.request.method": "GET",
+      "url.path": "/fails",
+      "url.scheme": "http",
+      "route": "/fails",
+      "http.route": "/fails",
+      "http.response.status_code": 500,
+      "error.type": "_OTHER"
+    }
+  },
+  {
+    "name": "report",
+    "kind": "Internal",
+    "trace_id": "92a24bdc0dcd9f59ca4ca4f9e6f9debc",
+    "span_id": "959e798fda80945c",
+    "parent_span_id": "0000000000000000",
+    "parent_is_remote": false,
+    "start_unix_nanos": "1796757721628122000",
+    "end_unix_nanos": "1796757721628257000",
+    "error": null,
+    "attributes": {
+      "target": "laravel::console",
+      "command": "report",
+      "process.exit.code": 0
+    }
+  },
+  {
+    "name": "cache.put",
+    "kind": "Client",
+    "trace_id": "4bf92f3577b34da6a3ce929d0e0e4736",
+    "span_id": "2c7e5f8319166125",
+    "parent_span_id": "cc5d5606f109ba11",
+    "parent_is_remote": false,
+    "start_unix_nanos": "1796757721630428000",
+    "end_unix_nanos": "1796757721630460000",
+    "error": null,
+    "attributes": {
+      "target": "laravel::cache",
+      "cache.store": "memory",
+      "cache.key": "receipt:7"
+    }
+  },
+  {
+    "name": "mail.render",
+    "kind": "Internal",
+    "trace_id": "4bf92f3577b34da6a3ce929d0e0e4736",
+    "span_id": "c19f31ea35f87524",
+    "parent_span_id": "cc5d5606f109ba11",
+    "parent_is_remote": false,
+    "start_unix_nanos": "1796757721630495000",
+    "end_unix_nanos": "1796757721630546000",
+    "error": null,
+    "attributes": {
+      "target": "laravel::mail",
+      "mail.mailable": "laravel::mail::message::Message",
+      "mail.message.id": "01a2571b-121e-74c1-84c7-c23ae7f090b5"
+    }
+  },
+  {
+    "name": "mail.send",
+    "kind": "Client",
+    "trace_id": "4bf92f3577b34da6a3ce929d0e0e4736",
+    "span_id": "6f4f0eb52eb47f96",
+    "parent_span_id": "cc5d5606f109ba11",
+    "parent_is_remote": false,
+    "start_unix_nanos": "1796757721630564000",
+    "end_unix_nanos": "1796757721630592000",
+    "error": null,
+    "attributes": {
+      "target": "laravel::mail",
+      "mail.mailer": "log",
+      "mail.transport": "log",
+      "mail.message.id": "01a2571b-121e-74c1-84c7-c23ae7f090b5",
+      "mail.recipients": 1
+    }
+  },
+  {
+    "name": "larabug_capture::SendReceipt",
+    "kind": "Consumer",
+    "trace_id": "4bf92f3577b34da6a3ce929d0e0e4736",
+    "span_id": "cc5d5606f109ba11",
+    "parent_span_id": "3015f9997c55b5d3",
+    "parent_is_remote": true,
+    "start_unix_nanos": "1796757721630234000",
+    "end_unix_nanos": "1796757721630774000",
+    "error": null,
+    "attributes": {
+      "target": "laravel::queue",
+      "id": "01a2571b-1218-7bce-b1d3-75bded5a6f37",
+      "job": "larabug_capture::SendReceipt",
+      "connection": "memory",
+      "queue": "receipts",
+      "attempt": "1",
+      "messaging.system": "memory",
+      "messaging.operation.name": "process",
+      "messaging.operation.type": "process",
+      "messaging.destination.name": "receipts",
+      "messaging.message.id": "01a2571b-1218-7bce-b1d3-75bded5a6f37"
+    }
+  }
+]
