@@ -2,13 +2,13 @@
 
 The LaraBug SDK for Rust applications, with first class support for [Laravel Rust](https://laravel.com/rust). It reports errors and panics to [LaraBug](https://www.larabug.com) as issues.
 
-This is a beta. It reports errors, and sends your dependencies so LaraBug can check them for known vulnerabilities. With Laravel Rust it can also send telemetry: requests with their queries, cache calls, outgoing requests and mail, queue jobs, commands, scheduled tasks and logs. Telemetry is off unless you turn it on. `CHANGELOG.md` lists what each version does.
+This is a beta. It reports errors, and sends your dependencies so LaraBug can check them for known vulnerabilities. With Laravel Rust it also sends telemetry: requests with their queries, cache calls, outgoing requests and mail, queue jobs, commands, scheduled tasks and logs. Telemetry is on by default, as in the PHP SDK, and `LB_TELEMETRY=false` turns it off. `CHANGELOG.md` lists what each version does.
 
 While it is in beta, LaraBug accepts reports from this SDK only for accounts that have Rust enabled. For any other account `larabug:test` says so, and nothing is stored.
 
 ## Laravel Rust
 
-Add the crate with its `laravel` feature:
+Add the crate with its `laravel` feature, which includes telemetry:
 
 ```
 cargo add larabug --features laravel
@@ -76,19 +76,13 @@ Laravel Rust catches a panic in a handler, a job or a task and reports it as an 
 
 With Laravel Rust the SDK can send what your application does, the way the PHP SDK does for a Laravel application: each request with its queries, cache calls, outgoing requests and mail, each queue job attempt, each command, each scheduled task run, and your log lines. LaraBug shows them on the same pages as PHP's.
 
-It is new, so it is off by default. Turn on the `telemetry` feature:
-
-```
-cargo add larabug --features laravel,telemetry
-```
-
-and set in `.env`:
+It is on by default, with the PHP SDK's defaults: every stream on, 10 % of requests, and logs from `info`. The `laravel` feature includes it, so there is nothing to add. It runs where error reporting runs, so only in the environments in `LB_ENVIRONMENTS`. To send errors only, set in `.env`:
 
 ```ini
-LB_TELEMETRY=true
+LB_TELEMETRY=false
 ```
 
-It runs where error reporting runs, so only in the environments in `LB_ENVIRONMENTS`.
+On LaraBug, error reports and telemetry have separate allowances. An account over its telemetry allowance has telemetry paused, and its errors keep arriving.
 
 ### Where it comes from
 
@@ -100,11 +94,11 @@ If you export traces to a tool of your own with `OTEL_EXPORTER_OTLP_ENDPOINT`, t
 
 ### Settings
 
-Each stream is on once `LB_TELEMETRY` is, and can be turned off on its own. The names are the PHP SDK's where it has one.
+Telemetry and each stream are on by default, and each stream can be turned off on its own. The names are the PHP SDK's where it has one.
 
 | Variable | What it sets | Default |
 | --- | --- | --- |
-| `LB_TELEMETRY` | Whether telemetry is sent at all. | `false` |
+| `LB_TELEMETRY` | Whether telemetry is sent at all. `false` turns it off. | `true` |
 | `LB_TRACK_REQUESTS` | Requests, with their queries, cache calls, outgoing requests and mail. | `true` |
 | `LB_REQUEST_SAMPLE_RATE` | The share of requests sent, from 0 to 1. | `0.1` |
 | `LB_REQUEST_EXCEPTION_SAMPLE_RATE` | The share of the other requests that are sent anyway when they end in a `5xx`. | `1.0` |
@@ -121,13 +115,13 @@ Each stream is on once `LB_TELEMETRY` is, and can be turned off on its own. The 
 | `LB_TRACK_SCHEDULED_TASKS` | Scheduled task runs and skips. | `true` |
 | `LB_SCHEDULED_TASK_BATCH_SIZE` | Task runs per batch. | `20` |
 | `LB_LOGS_ENABLED` | Log lines. | `true` |
-| `LB_LOGS_LEVEL` | The lowest level sent: `debug`, `info`, `notice`, `warning`, `error`, `critical`. | `warning` |
+| `LB_LOGS_LEVEL` | The lowest level sent: `debug`, `info`, `notice`, `warning`, `error`, `critical`. | `info` |
 | `LB_LOGS_BATCH_SIZE` | Log lines per batch. | `50` |
 | `LB_FLUSH_INTERVAL` | The longest a record waits, in seconds, for its batch to fill. | `10` |
 
 A value the SDK cannot read keeps its default, so a typo never stops your application from starting. The same settings are fields of `LaraBugConfig::telemetry`, to change in `with_config`.
 
-Two defaults differ from the PHP SDK on purpose. Logs start at `warning`, not `info`, because Laravel Rust logs a line for every request at `info`, which the request's own record already says (that line is never sent). Requests go out in batches of 100 rather than 20, because a Rust server runs for days and LaraBug's cost is per post.
+One default differs from the PHP SDK on purpose: requests go out in batches of 100 rather than 20, because a Rust server runs for days and LaraBug's cost is per post. Laravel Rust logs a line for every request at `info`. The request's own record already says what it says, so that line is never sent.
 
 ### Sampling
 
@@ -182,6 +176,8 @@ Measured on an Apple M1 Max with the suite's application in a release build: 20,
 | Telemetry on, every request sent | 19.7 ms | 40.5 MB |
 
 Most of it is the framework building its OpenTelemetry spans, which any OpenTelemetry export pays: with requests switched off, so that spans are built and counted but nothing is sent, it is 13.0 ms. Sending every request adds the work of turning each one into its record and posting it, on the SDK's thread. A log line costs about 18 µs. At rest, telemetry adds about 2 MB.
+
+It also costs build time. On the same machine, a clean debug build of a small Laravel Rust application took 33.4 seconds with telemetry compiled in and 29.5 seconds without, and a release build 67.0 against 60.4 seconds. It adds 14 crates to the 298 the application compiles otherwise, and 1.7 MB (6 %) to the release binary. With `LB_TELEMETRY=false` and no `OTEL_EXPORTER_OTLP_ENDPOINT` of your own, the framework installs no OpenTelemetry layer, so no spans are built for export.
 
 ## A plain Rust program
 
@@ -278,9 +274,9 @@ A report also quotes a few lines of source around each frame when the source is 
 
 | Feature | What it adds |
 | --- | --- |
-| `laravel` | The service provider for Laravel Rust. Needs Rust 1.99, like the framework. |
+| `laravel` | The service provider for Laravel Rust, with telemetry. Needs Rust 1.99, like the framework. |
 | `platform-certs` | Checks certificates against the operating system's store instead of the built in list. For a self hosted LaraBug with a certificate from your own authority. |
-| `telemetry` | Telemetry for Laravel Rust. Turns on `laravel` and the framework's OpenTelemetry support. See [Telemetry](#telemetry). |
+| `telemetry` | Telemetry for Laravel Rust, through the framework's OpenTelemetry support. `laravel` turns it on, and it turns on `laravel`. See [Telemetry](#telemetry). |
 
 Without features the crate needs Rust 1.88, and compiles no web framework.
 
