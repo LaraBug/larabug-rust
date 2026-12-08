@@ -2,7 +2,8 @@
 //! outgoing requests and mail, queue jobs, commands, scheduled tasks and
 //! logs, sent to LaraBug in the batches the PHP SDK sends.
 //!
-//! Behind the `telemetry` Cargo feature, and off until `LB_TELEMETRY=true`.
+//! Behind the `telemetry` Cargo feature, which `laravel` turns on, and on
+//! until `LB_TELEMETRY=false`.
 //!
 //! Where each stream comes from:
 //!
