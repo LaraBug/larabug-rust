@@ -1,0 +1,260 @@
+// The program that captured laravel-rust-0.1.4.json: the spans Laravel Rust
+// 0.1.4 ends, in the order it ends them, for the folding tests in
+// src/telemetry/spans.rs. Not compiled with the SDK. To capture again, put it
+// in a scratch crate as src/main.rs with the dependencies below, run it, and
+// save its output next to this file.
+//
+// [dependencies]
+// laravel-rust = { version = "=0.1.4", default-features = false, features = ["opentelemetry", "database-sqlite"] }
+// opentelemetry = { version = "0.33", default-features = false, features = ["trace"] }
+// opentelemetry_sdk = { version = "0.33", default-features = false, features = ["trace"] }
+// tokio = { version = "1", features = ["full"] }
+// serde_json = "1"
+// clap = { version = "4", features = ["derive"] }
+
+//! Captures the spans Laravel Rust 0.1.4 ends, in the order it ends them, as
+//! fixtures for larabug-rust's folding tests.
+
+use std::collections::VecDeque;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, UNIX_EPOCH};
+
+use laravel::Application;
+use laravel::config::Env;
+use laravel::config::queue::{ConnectionConfig, FailedJobs};
+use laravel::console::Console;
+use laravel::http::client;
+use laravel::queue::{Driver, Queueable, Reservation, ReservedJob};
+use laravel::routing::Router;
+use laravel::testing::{MakesConsoleRequests, MakesHttpRequests};
+use opentelemetry::Context;
+use opentelemetry::trace::Status;
+use opentelemetry_sdk::error::OTelSdkResult;
+use opentelemetry_sdk::trace::{SdkTracerProvider, Span, SpanData, SpanProcessor};
+use serde_json::{Value, json};
+
+#[derive(Debug, Clone, Default)]
+struct Captured(Arc<Mutex<Vec<SpanData>>>);
+
+impl SpanProcessor for Captured {
+    fn on_start(&self, _span: &mut Span, _cx: &Context) {}
+    fn on_end(&self, span: SpanData) {
+        self.0.lock().unwrap().push(span);
+    }
+    fn force_flush(&self) -> OTelSdkResult {
+        Ok(())
+    }
+    fn shutdown_with_timeout(&self, _timeout: Duration) -> OTelSdkResult {
+        Ok(())
+    }
+}
+
+#[derive(Clone, Default)]
+struct MemoryQueue(Arc<Mutex<VecDeque<String>>>);
+struct MemoryJob(String);
+
+impl Driver for MemoryQueue {
+    type Job = MemoryJob;
+    async fn push(&self, _q: &str, payload: String, _d: Duration) -> laravel::Result<()> {
+        self.0.lock().unwrap().push_back(payload);
+        Ok(())
+    }
+    async fn reserve(&self, _q: &[String]) -> laravel::Result<Option<MemoryJob>> {
+        Ok(self.0.lock().unwrap().pop_front().map(MemoryJob))
+    }
+    async fn clear(&self, _q: &str) -> laravel::Result<u64> {
+        Ok(0)
+    }
+}
+
+impl ReservedJob for MemoryJob {
+    fn queue(&self) -> &str {
+        "receipts"
+    }
+    fn payload(&self) -> &str {
+        &self.0
+    }
+    fn attempts(&self) -> u32 {
+        1
+    }
+    async fn renew(&self) -> laravel::Result<Reservation> {
+        Ok(Reservation::Held)
+    }
+    async fn delete(&self) -> laravel::Result<Reservation> {
+        Ok(Reservation::Held)
+    }
+    async fn release(&self, _d: Duration) -> laravel::Result<Reservation> {
+        Ok(Reservation::Held)
+    }
+}
+
+#[derive(Queueable)]
+struct SendReceipt;
+
+#[laravel::queue::job(queue = "receipts")]
+impl SendReceipt {
+    async fn handle(self) -> laravel::Result<()> {
+        laravel::cache::put("receipt:7", "sending", Duration::from_secs(60)).await?;
+        laravel::mail::to("taylor@laravel.com")
+            .send(laravel::mail::Message::new().subject("Receipt").text("Paid"))
+            .await?;
+        Ok(())
+    }
+}
+
+/// Generate the monthly report.
+#[derive(clap::Parser)]
+#[command(name = "report")]
+struct Report;
+
+#[laravel::console::command]
+impl Report {
+    async fn handle(self, console: &mut Console) -> laravel::Result<()> {
+        console.info("Reported");
+        Ok(())
+    }
+}
+
+async fn database() -> laravel::Result<laravel::db::Connection<laravel::db::sqlx::Sqlite>> {
+    use laravel::config::database::{ConnectionConfig, Database};
+    use laravel::db::DatabaseManager;
+
+    Ok(DatabaseManager::new(&Database::default(), "/tmp")
+        .connect(ConnectionConfig::new("sqlite::memory:"))?
+        .typed::<laravel::db::sqlx::Sqlite>()?)
+}
+
+async fn orders() -> laravel::Result<String> {
+    use laravel::db;
+
+    let connection = database().await?;
+    db::query!(connection, r#"create table "customers" ("id" integer primary key, "name" text)"#)
+        .statement()
+        .await?;
+    for id in 1..=3i64 {
+        let name = "Ada";
+        db::query!(connection, r#"insert into "customers" ("id", "name") values ({id}, {name})"#)
+            .insert()
+            .await?;
+    }
+    let ids = [1i64, 2, 3];
+    for id in ids {
+        db::query!(connection, r#"select "name" from "customers" where "id" = {id}"#)
+            .select()
+            .await?;
+    }
+    let _ = db::query!(connection, "select * from missing_table").select().await;
+
+    let _: Option<String> = laravel::cache::get("customer:8213:profile").await?;
+    laravel::cache::put("customer:8213:profile", "Ada", Duration::from_secs(60)).await?;
+    let _: Option<String> = laravel::cache::get("customer:8213:profile").await?;
+    laravel::cache::forget("customer:8213:profile").await?;
+
+    laravel::mail::to("taylor@laravel.com")
+        .send(laravel::mail::Message::new().subject("Receipt").text("Paid"))
+        .await?;
+
+    let _http = client::fake()
+        .with("payments.test/*", client::sequence().push(201))
+        .with("flaky.test/*", client::sequence().push(503).push(200));
+    client::post("https://payments.test/charges/42?token=secret").await?;
+    client::get("https://flaky.test/status").retry(2, Duration::from_millis(1)).await?;
+    let _ = client::get("http://127.0.0.1:9/down").timeout(Duration::from_millis(200)).await;
+
+    laravel::queue::dispatch(SendReceipt).await?;
+
+    Ok("ok".to_string())
+}
+
+async fn fails() -> laravel::Result<String> {
+    let connection = database().await?;
+    laravel::db::query!(connection, "select 1").select().await?;
+    Err(laravel::Error::msg("the refund gateway timed out"))
+}
+
+fn value(value: &opentelemetry::Value) -> Value {
+    match value {
+        opentelemetry::Value::Bool(flag) => json!(flag),
+        opentelemetry::Value::I64(number) => json!(number),
+        opentelemetry::Value::F64(number) => json!(number),
+        opentelemetry::Value::String(text) => json!(text.as_str()),
+        other => json!(other.to_string()),
+    }
+}
+
+fn nanos(time: std::time::SystemTime) -> u128 {
+    time.duration_since(UNIX_EPOCH).unwrap().as_nanos()
+}
+
+#[tokio::main]
+async fn main() {
+    let captured = Captured::default();
+    let provider = SdkTracerProvider::builder().with_span_processor(captured.clone()).build();
+
+    let app = Application::configure()
+        .replace_env(Env::from_iter([("LOG_LEVEL", "error"), ("MAIL_MAILER", "log")]))
+        .with_config(|config, _| {
+            config.queue.add_connection("memory", ConnectionConfig::custom("memory").queue("receipts"));
+            config.queue.default = "memory".to_owned();
+            config.queue.failed = FailedJobs::Discard;
+        })
+        .with_services(|app| {
+            let jobs = MemoryQueue::default();
+            app.queue().extend("memory", move |_, _| {
+                let jobs = jobs.clone();
+                async move { Ok(jobs) }
+            });
+        })
+        .with_routing(|routing, _| {
+            routing.health("/up").routes(|route: &mut Router| {
+                route.get("/orders", orders);
+                route.get("/fails", fails);
+            });
+        })
+        .with_commands(|commands, _| {
+            commands.add::<Report>();
+        })
+        .with_logging(move |logging, _| {
+            logging.tracer_provider(provider);
+        })
+        .create();
+    let logs = app.init_logging().expect("the logger installs");
+
+    app.get("/orders")
+        .header("traceparent", "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01")
+        .await
+        .assert_ok();
+    app.get("/fails").await.assert_status(500);
+    app.command("report").await.assert_successful();
+    app.command("queue:work --stop-when-empty").await.assert_successful();
+    drop(logs);
+
+    let spans: Vec<Value> = captured
+        .0
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|span| {
+            let attributes: serde_json::Map<String, Value> = span
+                .attributes
+                .iter()
+                .filter(|kv| !kv.key.as_str().starts_with("code."))
+                .map(|kv| (kv.key.as_str().to_string(), value(&kv.value)))
+                .collect();
+            json!({
+                "name": span.name,
+                "kind": format!("{:?}", span.span_kind),
+                "trace_id": span.span_context.trace_id().to_string(),
+                "span_id": span.span_context.span_id().to_string(),
+                "parent_span_id": span.parent_span_id.to_string(),
+                "parent_is_remote": span.parent_span_is_remote,
+                "start_unix_nanos": nanos(span.start_time).to_string(),
+                "end_unix_nanos": nanos(span.end_time).to_string(),
+                "error": match &span.status { Status::Error { description } => Some(description.to_string()), _ => None },
+                "attributes": attributes,
+            })
+        })
+        .collect();
+
+    println!("{}", serde_json::to_string_pretty(&spans).unwrap());
+}

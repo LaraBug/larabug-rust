@@ -1,6 +1,6 @@
 [package]
 name = "larabug"
-version = "0.1.0-beta.1"
+version = "0.1.0-beta.2"
 edition = "2024"
 # What the crate itself needs. The `laravel` feature needs Rust 1.99, which
 # `laravel-rust` declares itself, so Cargo says so when it is turned on.
@@ -31,6 +31,21 @@ laravel = ["dep:laravel-rust", "dep:tracing", "dep:tracing-subscriber"]
 # in list of public authorities. For a self hosted LaraBug whose certificate
 # comes from a company's own authority.
 platform-certs = ["ureq/platform-verifier"]
+# Telemetry for Laravel Rust: requests with their queries, cache calls,
+# outgoing requests and mail, queue jobs, commands, scheduled tasks and logs.
+# Turns on the framework's own OpenTelemetry support, which the SDK reads the
+# spans from, so an application that only wants its errors reported does not
+# compile OpenTelemetry. Off at run time until `LB_TELEMETRY=true`.
+telemetry = [
+    "laravel",
+    "laravel-rust/opentelemetry",
+    "dep:opentelemetry",
+    "dep:opentelemetry_sdk",
+    "dep:opentelemetry-otlp",
+    "dep:tracing-opentelemetry",
+    "dep:regex",
+    "dep:md-5",
+]
 
 [dependencies]
 # Builds the JSON that is posted. Only the `Value` type and the `json!` macro
@@ -48,8 +63,27 @@ laravel-rust = { version = "0.1.4", default-features = false, optional = true }
 tracing = { version = "0.1", optional = true }
 tracing-subscriber = { version = "0.3", default-features = false, features = ["registry", "std"], optional = true }
 
+# Telemetry. The same versions `laravel-rust` 0.1.4 compiles with its
+# `opentelemetry` feature, so nothing is built twice. `opentelemetry-otlp`
+# is only there to keep sending to the application's own OpenTelemetry
+# endpoint when it has one, since the SDK's tracer provider replaces the one
+# the framework would build for it.
+opentelemetry = { version = "0.33", default-features = false, features = ["trace"], optional = true }
+opentelemetry_sdk = { version = "0.33", default-features = false, features = ["trace"], optional = true }
+opentelemetry-otlp = { version = "0.33", default-features = false, features = ["trace", "http-proto", "reqwest-blocking-client"], optional = true }
+tracing-opentelemetry = { version = "0.34", default-features = false, optional = true }
+# The PHP SDK's statement normalisation and its md5 grouping hash. Both are
+# already in a Laravel Rust application's dependency tree.
+regex = { version = "1", default-features = false, features = ["std", "unicode-perl"], optional = true }
+md-5 = { version = "0.11", optional = true }
+
 # Runs only with `--features laravel` (or `--all-features`), so the default
 # test run never compiles the framework.
 [[test]]
 name = "laravel"
 required-features = ["laravel"]
+
+# Its own binary: the SDK installs the process's tracer provider once.
+[[test]]
+name = "telemetry"
+required-features = ["telemetry"]

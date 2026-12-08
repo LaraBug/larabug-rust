@@ -33,7 +33,9 @@
 //! ```
 //!
 //! A Laravel Rust application registers the service provider instead, behind
-//! the `laravel` feature. See [`laravel`].
+//! the `laravel` feature. See [`laravel`]. With the `telemetry` feature too,
+//! and `LB_TELEMETRY=true`, it also sends requests, queue jobs, commands,
+//! scheduled tasks and logs to LaraBug, as the PHP SDK does.
 
 #![forbid(unsafe_code)]
 
@@ -62,6 +64,8 @@ mod mask;
 mod panic;
 mod payload;
 mod scan;
+#[cfg(feature = "telemetry")]
+mod telemetry;
 mod transport;
 
 #[cfg(feature = "laravel")]
@@ -104,11 +108,16 @@ where
 }
 
 /// Waits until every queued report has been sent, or until `timeout` has
-/// passed. Returns whether the queue is empty.
+/// passed. Returns whether the queue is empty. With telemetry on, the
+/// telemetry waiting for its batch is posted too, within the same time.
 ///
 /// Only worth calling right before a process exits on purpose. The [`Guard`]
 /// does it for you when it is dropped.
 pub fn flush(timeout: Duration) -> bool {
+    #[cfg(feature = "telemetry")]
+    return telemetry::flush_with_reports(std::time::Instant::now() + timeout);
+
+    #[cfg(not(feature = "telemetry"))]
     client::flush(timeout)
 }
 
