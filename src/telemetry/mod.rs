@@ -250,16 +250,32 @@ pub(crate) fn test_identity(url: &str) -> Identity {
     }
 }
 
-/// Posts what is waiting, for up to `timeout`. Called when the application
-/// shuts down.
-pub(crate) fn flush(timeout: Duration) -> bool {
-    match get() {
-        Some(telemetry) => telemetry.flush(timeout),
-        None => true,
-    }
+/// Posts the telemetry and the error reports that are waiting, both at once,
+/// until `deadline`. Returns whether everything went out in time.
+pub(crate) fn flush_with_reports(deadline: std::time::Instant) -> bool {
+    let telemetry = get().map(|telemetry| telemetry.inner.sender.start_flush(deadline));
+    let reports =
+        crate::client::flush(deadline.saturating_duration_since(std::time::Instant::now()));
+
+    let telemetry = telemetry.is_none_or(|flushing| flushing.wait(deadline));
+
+    reports && telemetry
 }
 
 impl Telemetry {
+    /// A telemetry with this sender, for tests that post for real.
+    #[cfg(test)]
+    pub(crate) fn with_sender(settings: Settings, sender: Sender) -> Self {
+        Self {
+            inner: Arc::new(Inner {
+                settings,
+                sender,
+                outcomes: Mutex::new(HashMap::new()),
+                details: Mutex::new(HashMap::new()),
+            }),
+        }
+    }
+
     pub(crate) fn settings(&self) -> &Settings {
         &self.inner.settings
     }

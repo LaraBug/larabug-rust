@@ -324,10 +324,10 @@ impl SpanProcessor for FoldingProcessor {
     }
 
     /// The framework shuts the provider down when the application exits,
-    /// after the last span ended, so this is where a short command's records
-    /// get out.
+    /// after the last span ended, so this is where the records of the spans
+    /// that ended last get out. Up to five seconds, one post's timeout.
     fn shutdown_with_timeout(&self, timeout: Duration) -> OTelSdkResult {
-        self.telemetry.flush(timeout.min(Duration::from_secs(2)));
+        self.telemetry.flush(timeout.min(Duration::from_secs(5)));
         Ok(())
     }
 }
@@ -1040,5 +1040,48 @@ mod tests {
             .map(|shard| shard.lock().unwrap().len())
             .sum();
         assert_eq!(waiting, 0);
+    }
+}
+
+#[cfg(test)]
+mod shutdown {
+    use std::net::TcpListener;
+    use std::time::{Duration, Instant};
+
+    use opentelemetry_sdk::trace::SpanProcessor;
+
+    use super::FoldingProcessor;
+    use crate::telemetry::records::{Record, TaskRun, TaskStatus};
+    use crate::telemetry::sender::Sender;
+    use crate::telemetry::{Telemetry, test_identity, test_settings};
+
+    #[test]
+    fn shutting_down_waits_for_larabug_no_longer_than_its_deadline() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/api/log", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            let mut held = Vec::new();
+            for stream in listener.incoming().flatten() {
+                held.push(stream);
+            }
+        });
+
+        let settings = test_settings();
+        let sender = Sender::start(test_identity(&url), settings.batch.clone());
+        let telemetry = Telemetry::with_sender(settings, sender);
+        telemetry.send(Record::ScheduledTask(Box::new(TaskRun {
+            ids: Default::default(),
+            name: "cleanup".to_string(),
+            expression: "* * * * *".to_string(),
+            status: TaskStatus::Ran,
+            duration: Duration::from_millis(1),
+            ran_at: std::time::SystemTime::now(),
+        })));
+
+        let processor = FoldingProcessor::new(telemetry);
+        let started = Instant::now();
+        let _ = processor.shutdown_with_timeout(Duration::from_millis(300));
+
+        assert!(started.elapsed() < Duration::from_secs(1));
     }
 }

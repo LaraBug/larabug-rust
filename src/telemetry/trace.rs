@@ -167,10 +167,15 @@ pub(crate) fn take_parent(span: SpanId) -> Option<String> {
         .remove(&span)
 }
 
-/// A span's parent while it runs, without waiting: this is also read for
-/// the panic hook's report.
+/// A span's parent while it runs. Read when the work is first entered, and
+/// kept with it, so the panic hook never reads it from here.
 pub(crate) fn parent_of(span: SpanId) -> Option<String> {
-    PARENTS.try_lock().ok()?.as_ref()?.get(&span).cloned()
+    PARENTS
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .as_ref()?
+        .get(&span)
+        .cloned()
 }
 
 /// LaraBug's id of the work a span belongs to: the `larabug` entry of its

@@ -92,7 +92,8 @@ impl LogLayer {
     pub(crate) fn wants(level: Level, metadata: &Metadata<'_>) -> bool {
         metadata.is_event()
             && *metadata.level() <= level
-            && !metadata.target().starts_with("larabug")
+            && metadata.target() != "larabug"
+            && !metadata.target().starts_with("larabug::")
             && !metadata.target().starts_with("opentelemetry")
             && (is_framework(metadata.target()) || !is_library(metadata))
     }
@@ -225,5 +226,117 @@ impl Visit for Fields {
         } else {
             self.keep(field, text.into());
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use tracing_subscriber::filter::filter_fn;
+    use tracing_subscriber::layer::SubscriberExt;
+
+    use super::*;
+    use crate::telemetry::records::{self, Record};
+    use crate::telemetry::sender::Message;
+    use crate::telemetry::{for_tests, test_identity, test_settings};
+
+    /// The lines the layer sent while `log` ran, as the JSON it would post.
+    fn lines(level: Level, log: impl FnOnce()) -> Vec<Value> {
+        let (telemetry, receiver) = for_tests(test_settings());
+        let layer = LogLayer { telemetry, level }
+            .with_filter(filter_fn(move |metadata| LogLayer::wants(level, metadata)));
+        let subscriber = tracing_subscriber::registry().with(layer);
+
+        tracing::subscriber::with_default(subscriber, log);
+
+        receiver
+            .try_iter()
+            .filter_map(|message| match message {
+                Message::Record(record @ Record::Log(_)) => Some(records::to_json(
+                    record,
+                    &test_identity("http://larabug.test"),
+                )),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn sends_the_application_s_lines_at_the_level_and_above_with_their_fields() {
+        let sent = lines(Level::WARN, || {
+            tracing::info!(target: "app", "not this one");
+            tracing::warn!(target: "app", order = 7, paid = true, "the charge needed a second try");
+            tracing::error!(target: "app", error = %"the card was declined", "charging failed");
+        });
+
+        assert_eq!(sent.len(), 2);
+        assert_eq!(sent[0]["level"], "warning");
+        assert_eq!(sent[0]["message"], "the charge needed a second try");
+        assert_eq!(sent[0]["context"]["order"], 7);
+        assert_eq!(sent[0]["context"]["paid"], true);
+        assert_eq!(sent[1]["level"], "error");
+        assert_eq!(sent[1]["context"]["error"], "the card was declined");
+    }
+
+    #[test]
+    fn sends_debug_lines_when_asked() {
+        let sent = lines(Level::DEBUG, || {
+            tracing::debug!(target: "app", "a detail");
+            tracing::trace!(target: "app", "too fine");
+        });
+
+        assert_eq!(sent.len(), 1);
+        assert_eq!(sent[0]["level"], "debug");
+    }
+
+    #[test]
+    fn sends_only_the_framework_s_own_fields_of_its_lines() {
+        let sent = lines(Level::WARN, || {
+            tracing::warn!(
+                target: "laravel::queue",
+                job = "app::SendReceipt",
+                attempt = 2,
+                payload = "the whole job",
+                "Job released"
+            );
+        });
+
+        assert_eq!(sent.len(), 1);
+        assert_eq!(sent[0]["context"]["job"], "app::SendReceipt");
+        assert_eq!(sent[0]["context"]["attempt"], 2);
+        assert!(sent[0]["context"].get("payload").is_none());
+    }
+
+    #[test]
+    fn leaves_out_the_lines_that_show_a_message_s_content_and_each_request_s_line() {
+        let sent = lines(Level::INFO, || {
+            tracing::info!(target: "laravel::mail", to = "ada@example.com", subject = "Hi", "Mail");
+            tracing::info!(target: "laravel::request", status = 200, duration_ms = 3, "GET / 200");
+        });
+
+        assert!(sent.is_empty(), "{sent:?}");
+    }
+
+    #[test]
+    fn leaves_out_the_sdk_s_own_lines() {
+        let sent = lines(Level::DEBUG, || {
+            tracing::warn!(target: "larabug", "a refused batch");
+            tracing::warn!(target: "opentelemetry_sdk", "an export failed");
+        });
+
+        assert!(sent.is_empty());
+    }
+
+    #[test]
+    fn keeps_a_line_to_fifty_fields_and_long_text_to_ten_thousand_characters() {
+        let long = "x".repeat(20_000);
+        let sent = lines(Level::WARN, || {
+            tracing::warn!(target: "app", text = %long, "{long}");
+        });
+
+        assert_eq!(sent[0]["message"].as_str().unwrap().len(), LONGEST_TEXT);
+        assert_eq!(
+            sent[0]["context"]["text"].as_str().unwrap().len(),
+            LONGEST_TEXT
+        );
     }
 }

@@ -141,24 +141,42 @@ impl Sender {
     /// whether it was all handled in time.
     pub fn flush(&self, timeout: Duration) -> bool {
         let deadline = Instant::now() + timeout;
+
+        self.start_flush(deadline).wait(deadline)
+    }
+
+    /// Asks the thread to post what is waiting, without waiting for it, so
+    /// the error reports' thread can post at the same time.
+    pub fn start_flush(&self, deadline: Instant) -> Flushing {
         let (done, handled) = mpsc::channel();
         let mut message = Message::Flush(done);
 
         // The queue may be full a moment; the thread empties it quickly.
         loop {
             match self.channel.try_send(message) {
-                Ok(()) => break,
+                Ok(()) => return Flushing(Some(handled)),
                 Err(TrySendError::Full(returned)) if Instant::now() < deadline => {
                     message = returned;
                     std::thread::sleep(Duration::from_millis(5));
                 }
-                Err(_) => return false,
+                Err(_) => return Flushing(None),
             }
         }
+    }
+}
 
-        handled
-            .recv_timeout(deadline.saturating_duration_since(Instant::now()))
-            .is_ok()
+/// A flush the thread was asked for.
+#[derive(Debug)]
+pub(crate) struct Flushing(Option<Receiver<()>>);
+
+impl Flushing {
+    /// Waits for it until `deadline`. Returns whether it finished.
+    pub fn wait(self, deadline: Instant) -> bool {
+        self.0.is_some_and(|handled| {
+            handled
+                .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+                .is_ok()
+        })
     }
 }
 

@@ -112,18 +112,11 @@ where
 /// Only worth calling right before a process exits on purpose. The [`Guard`]
 /// does it for you when it is dropped.
 pub fn flush(timeout: Duration) -> bool {
-    let started = std::time::Instant::now();
-    let reports = client::flush(timeout);
-
     #[cfg(feature = "telemetry")]
-    let telemetry = telemetry::flush(timeout.saturating_sub(started.elapsed()));
-    #[cfg(not(feature = "telemetry"))]
-    let telemetry = {
-        let _ = started;
-        true
-    };
+    return telemetry::flush_with_reports(std::time::Instant::now() + timeout);
 
-    reports && telemetry
+    #[cfg(not(feature = "telemetry"))]
+    client::flush(timeout)
 }
 
 /// Keeps the SDK's queue from being thrown away when the application exits.

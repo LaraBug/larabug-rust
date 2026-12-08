@@ -486,16 +486,20 @@ fn start_telemetry(
     telemetry::listen(app.events());
 }
 
-/// Waits for the queue when the application shuts down.
+/// Waits for the queues when the application shuts down: the error reports
+/// and the telemetry, posted at the same time, for up to five seconds in all.
+/// That is one post's timeout, so a short command, such as `schedule:run`,
+/// gets its records out even when LaraBug is slow to answer.
 struct FlushOnExit;
 
 impl Drop for FlushOnExit {
     fn drop(&mut self) {
-        client::flush(Duration::from_secs(2));
-        #[cfg(feature = "telemetry")]
-        crate::telemetry::flush(Duration::from_secs(2));
+        crate::flush(SHUTDOWN_DEADLINE);
     }
 }
+
+/// How long the application waits for LaraBug when it shuts down.
+const SHUTDOWN_DEADLINE: Duration = Duration::from_secs(5);
 
 /// The `larabug:test` command.
 ///
