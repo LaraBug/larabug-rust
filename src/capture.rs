@@ -46,6 +46,11 @@ pub(crate) struct Captured {
     /// When it happened, so a report that waited in the queue is not dated by
     /// when it was sent.
     pub occurred_at: SystemTime,
+
+    /// The trace of the request, job, task or command it happened in, which
+    /// that work's telemetry carries too. That is what links the two in
+    /// LaraBug. Only known with telemetry on.
+    pub trace_id: Option<String>,
 }
 
 /// A place in the source code.

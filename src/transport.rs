@@ -65,6 +65,36 @@ pub(crate) fn on_sdk_thread() -> bool {
     ON_SDK_THREAD.try_with(Cell::get).unwrap_or(false)
 }
 
+/// Marks the current thread as one of the SDK's own.
+pub(crate) fn mark_sdk_thread() {
+    let _ = ON_SDK_THREAD.try_with(|flag| flag.set(true));
+}
+
+/// The HTTP client every post of the SDK goes through.
+pub(crate) fn agent(timeout: Duration) -> ureq::Agent {
+    let config = ureq::Agent::config_builder()
+        // The whole request, connecting included, never takes longer.
+        .timeout_global(Some(timeout))
+        // A 4xx or 5xx is an answer to read, not an error.
+        .http_status_as_error(false)
+        // Redirects are not followed: following one would either drop the
+        // key or hand it to another host.
+        .max_redirects(0)
+        .user_agent(format!("larabug-rust/{}", env!("CARGO_PKG_VERSION")));
+
+    // With the `platform-certs` feature, certificates are checked against
+    // the operating system's own store rather than the built in list, so a
+    // self hosted LaraBug with a company's own certificate is trusted.
+    #[cfg(feature = "platform-certs")]
+    let config = config.tls_config(
+        ureq::tls::TlsConfig::builder()
+            .root_certs(ureq::tls::RootCerts::PlatformVerifier)
+            .build(),
+    );
+
+    config.build().into()
+}
+
 /// Where reports are posted, and the key they are posted with.
 #[derive(Clone)]
 pub(crate) struct Endpoint {
@@ -260,30 +290,8 @@ impl Worker {
         counters: Arc<Counters>,
         scans: Option<ScheduledScans>,
     ) -> Self {
-        let config = ureq::Agent::config_builder()
-            // The whole request, connecting included, never takes longer.
-            .timeout_global(Some(timeout))
-            // A 4xx or 5xx is an answer to read, not an error.
-            .http_status_as_error(false)
-            // Redirects are not followed: following one would either drop the
-            // key or hand it to another host.
-            .max_redirects(0)
-            .user_agent(format!("larabug-rust/{}", env!("CARGO_PKG_VERSION")));
-
-        // With the `platform-certs` feature, certificates are checked against
-        // the operating system's own store rather than the built in list, so a
-        // self hosted LaraBug with a company's own certificate is trusted.
-        #[cfg(feature = "platform-certs")]
-        let config = config.tls_config(
-            ureq::tls::TlsConfig::builder()
-                .root_certs(ureq::tls::RootCerts::PlatformVerifier)
-                .build(),
-        );
-
-        let config = config.build();
-
         Self {
-            agent: config.into(),
+            agent: agent(timeout),
             endpoint,
             settings,
             counters,
@@ -295,7 +303,7 @@ impl Worker {
     }
 
     fn run(mut self, receiver: Receiver<Message>) {
-        let _ = ON_SDK_THREAD.try_with(|flag| flag.set(true));
+        mark_sdk_thread();
 
         // Ends when the application exits and the queue's sender is gone.
         loop {
@@ -557,7 +565,7 @@ fn pause_for(retry_after: Option<&str>, default: Duration) -> Duration {
 
 /// Which SDK this is, in the form every LaraBug SDK sends: the SDK and its
 /// version first, then what it runs on.
-fn sdk_identity() -> String {
+pub(crate) fn sdk_identity() -> String {
     let sdk = format!("larabug-rust/{}", env!("CARGO_PKG_VERSION"));
 
     if cfg!(feature = "laravel") {
@@ -614,6 +622,7 @@ mod tests {
             user: None,
             thread: None,
             occurred_at: SystemTime::now(),
+            trace_id: None,
         }
     }
 

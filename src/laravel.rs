@@ -58,6 +58,14 @@
 //! To keep an error type out of LaraBug, use the framework's own
 //! `errors.dont_report::<E>()`, which keeps it from every reporter.
 //!
+//! # Telemetry
+//!
+//! With the `telemetry` Cargo feature and `LB_TELEMETRY=true`, the SDK also
+//! sends requests (with their queries, cache calls, outgoing requests and
+//! mail), queue jobs, commands, scheduled tasks and log lines, as the PHP
+//! SDK does. See [`TelemetryConfig`] for the settings, and the README for
+//! what Laravel Rust does not tell the SDK.
+//!
 //! # How it finds out what an error came from
 //!
 //! Laravel runs each request, job, scheduled task and command inside a
@@ -108,6 +116,7 @@ use laravel::http::{HeaderMap, Next, Request, Response, middleware};
 use serde_json::{Map, Value};
 use tracing::field::{Field, Visit};
 use tracing::span::{Attributes, Id, Record};
+use tracing_subscriber::filter::filter_fn;
 use tracing_subscriber::layer::{Context as LayerContext, Layer};
 use tracing_subscriber::registry::LookupSpan;
 
@@ -149,9 +158,168 @@ pub struct LaraBugConfig {
     /// Whether the packages are sent by themselves, from `LB_CVE_ENABLED`.
     /// See [`CveScan`].
     pub cve_scan: CveScan,
+    /// Telemetry: which streams are sent, and how much of each. Off unless
+    /// `LB_TELEMETRY=true`.
+    #[cfg(feature = "telemetry")]
+    pub telemetry: TelemetryConfig,
     /// Whether `LB_DSN` was set to something that is not a DSN, so the
     /// provider can say so once the log is there to say it in.
     invalid_dsn: bool,
+}
+
+/// The telemetry settings, read from the environment under the PHP SDK's
+/// names where it has them. Every stream is on once `LB_TELEMETRY` is.
+///
+/// | Variable | What it sets | Default |
+/// | --- | --- | --- |
+/// | `LB_TELEMETRY` | Whether telemetry is sent at all. | `false` |
+/// | `LB_TRACK_REQUESTS` | Requests, with their queries, cache calls, outgoing requests and mail. | `true` |
+/// | `LB_REQUEST_SAMPLE_RATE` | The share of requests sent, from 0 to 1. | `0.1` |
+/// | `LB_REQUEST_EXCEPTION_SAMPLE_RATE` | The share of the other requests sent anyway when they end in a `5xx`. | `1.0` |
+/// | `LB_REQUEST_MAX_QUERIES`, `LB_REQUEST_MAX_CACHE_EVENTS`, `LB_REQUEST_MAX_OUTGOING`, `LB_REQUEST_MAX_MAIL` | How many of each a request keeps. The counts go on. | `100`, `100`, `50`, `50` |
+/// | `LB_REQUEST_BATCH_SIZE` | Requests per batch. | `100` |
+/// | `LB_TRACK_JOBS` | Queue job attempts. | `true` |
+/// | `LB_SAMPLE_RATE` | The share of completed first attempts sent. Retries, releases and failures always go. | `1.0` |
+/// | `LB_BATCH_SIZE` | Job attempts per batch. | `50` |
+/// | `LB_TRACK_COMMANDS` | Console commands. | `true` |
+/// | `LB_COMMAND_BATCH_SIZE` | Commands per batch. | `20` |
+/// | `LB_TRACK_SCHEDULED_TASKS` | Scheduled task runs and skips. | `true` |
+/// | `LB_SCHEDULED_TASK_BATCH_SIZE` | Task runs per batch. | `20` |
+/// | `LB_LOGS_ENABLED` | Log lines. | `true` |
+/// | `LB_LOGS_LEVEL` | The lowest level sent: `debug`, `info`, `notice`, `warning`, `error` and up. | `warning` |
+/// | `LB_LOGS_BATCH_SIZE` | Log lines per batch. | `50` |
+/// | `LB_FLUSH_INTERVAL` | The longest, in seconds, a record waits for its batch to fill. | `10` |
+///
+/// A value that cannot be read keeps its default, so a typo never stops the
+/// application from starting.
+#[cfg(feature = "telemetry")]
+#[derive(Debug, Clone)]
+#[non_exhaustive]
+pub struct TelemetryConfig {
+    /// `LB_TELEMETRY`.
+    pub enabled: bool,
+    /// `LB_TRACK_REQUESTS`.
+    pub requests: bool,
+    /// `LB_REQUEST_SAMPLE_RATE`.
+    pub request_sample_rate: f64,
+    /// `LB_REQUEST_EXCEPTION_SAMPLE_RATE`.
+    pub request_exception_sample_rate: f64,
+    /// `LB_REQUEST_MAX_QUERIES`.
+    pub request_max_queries: usize,
+    /// `LB_REQUEST_MAX_CACHE_EVENTS`.
+    pub request_max_cache_events: usize,
+    /// `LB_REQUEST_MAX_OUTGOING`.
+    pub request_max_outgoing: usize,
+    /// `LB_REQUEST_MAX_MAIL`.
+    pub request_max_mail: usize,
+    /// `LB_REQUEST_BATCH_SIZE`.
+    pub request_batch_size: usize,
+    /// `LB_TRACK_JOBS`.
+    pub jobs: bool,
+    /// `LB_SAMPLE_RATE`.
+    pub job_sample_rate: f64,
+    /// `LB_BATCH_SIZE`.
+    pub job_batch_size: usize,
+    /// `LB_TRACK_COMMANDS`.
+    pub commands: bool,
+    /// `LB_COMMAND_BATCH_SIZE`.
+    pub command_batch_size: usize,
+    /// `LB_TRACK_SCHEDULED_TASKS`.
+    pub scheduled_tasks: bool,
+    /// `LB_SCHEDULED_TASK_BATCH_SIZE`.
+    pub scheduled_task_batch_size: usize,
+    /// `LB_LOGS_ENABLED`.
+    pub logs: bool,
+    /// `LB_LOGS_LEVEL`.
+    pub logs_level: tracing::Level,
+    /// `LB_LOGS_BATCH_SIZE`.
+    pub log_batch_size: usize,
+    /// `LB_FLUSH_INTERVAL`.
+    pub flush_interval: Duration,
+}
+
+#[cfg(feature = "telemetry")]
+impl TelemetryConfig {
+    /// The settings in `env`, each with its default when it is not set or
+    /// cannot be read.
+    fn from_env(env: &Env) -> Self {
+        // Read as text and parsed here: `Env::get` records a value it cannot
+        // parse as a problem, and the framework then refuses to start.
+        let text = |name: &str| env.get::<String>(name);
+        let flag = |name: &str, default: bool| {
+            text(name)
+                .and_then(|value| parse_flag(&value))
+                .unwrap_or(default)
+        };
+        let rate = |name: &str, default: f64| {
+            text(name)
+                .and_then(|value| value.trim().parse::<f64>().ok())
+                .filter(|rate| rate.is_finite())
+                .map_or(default, |rate| rate.clamp(0.0, 1.0))
+        };
+        let count = |name: &str, default: usize| {
+            text(name)
+                .and_then(|value| value.trim().parse::<usize>().ok())
+                .unwrap_or(default)
+        };
+
+        Self {
+            enabled: flag("LB_TELEMETRY", false),
+            requests: flag("LB_TRACK_REQUESTS", true),
+            request_sample_rate: rate("LB_REQUEST_SAMPLE_RATE", 0.1),
+            request_exception_sample_rate: rate("LB_REQUEST_EXCEPTION_SAMPLE_RATE", 1.0),
+            request_max_queries: count("LB_REQUEST_MAX_QUERIES", 100),
+            request_max_cache_events: count("LB_REQUEST_MAX_CACHE_EVENTS", 100),
+            request_max_outgoing: count("LB_REQUEST_MAX_OUTGOING", 50),
+            request_max_mail: count("LB_REQUEST_MAX_MAIL", 50),
+            request_batch_size: count("LB_REQUEST_BATCH_SIZE", 100),
+            jobs: flag("LB_TRACK_JOBS", true),
+            job_sample_rate: rate("LB_SAMPLE_RATE", 1.0),
+            job_batch_size: count("LB_BATCH_SIZE", 50),
+            commands: flag("LB_TRACK_COMMANDS", true),
+            command_batch_size: count("LB_COMMAND_BATCH_SIZE", 20),
+            scheduled_tasks: flag("LB_TRACK_SCHEDULED_TASKS", true),
+            scheduled_task_batch_size: count("LB_SCHEDULED_TASK_BATCH_SIZE", 20),
+            logs: flag("LB_LOGS_ENABLED", true),
+            logs_level: text("LB_LOGS_LEVEL")
+                .and_then(|level| parse_level(&level))
+                .unwrap_or(tracing::Level::WARN),
+            log_batch_size: count("LB_LOGS_BATCH_SIZE", 50),
+            flush_interval: Duration::from_secs(
+                count("LB_FLUSH_INTERVAL", 10).clamp(1, 3600) as u64
+            ),
+        }
+    }
+}
+
+/// A flag the way the framework reads one.
+#[cfg(feature = "telemetry")]
+fn parse_flag(value: &str) -> Option<bool> {
+    match value
+        .trim()
+        .trim_matches(['(', ')'])
+        .to_ascii_lowercase()
+        .as_str()
+    {
+        "true" | "1" | "on" | "yes" => Some(true),
+        "false" | "0" | "off" | "no" => Some(false),
+        _ => None,
+    }
+}
+
+/// A level by its PHP name, which LaraBug shows, or by its `tracing` name.
+#[cfg(feature = "telemetry")]
+fn parse_level(value: &str) -> Option<tracing::Level> {
+    use tracing::Level;
+
+    match value.trim().to_ascii_lowercase().as_str() {
+        "trace" => Some(Level::TRACE),
+        "debug" => Some(Level::DEBUG),
+        "info" | "notice" => Some(Level::INFO),
+        "warn" | "warning" => Some(Level::WARN),
+        "error" | "critical" | "alert" | "emergency" => Some(Level::ERROR),
+        _ => None,
+    }
 }
 
 impl ServiceProvider for LaraBugServiceProvider {
@@ -180,6 +348,8 @@ impl ServiceProvider for LaraBugServiceProvider {
             capture_panics: env.get::<bool>("LB_CAPTURE_PANICS").unwrap_or(true),
             cargo_lock: None,
             cve_scan: CveScan::from_setting(env.get::<bool>("LB_CVE_ENABLED")),
+            #[cfg(feature = "telemetry")]
+            telemetry: TelemetryConfig::from_env(env),
         });
     }
 
@@ -200,6 +370,16 @@ impl ServiceProvider for LaraBugServiceProvider {
             return;
         }
 
+        #[cfg(feature = "telemetry")]
+        let telemetry_identity = crate::telemetry::Identity {
+            url: dsn.server().to_string(),
+            login_key: dsn.login_key().to_string(),
+            project_key: dsn.project_key().to_string(),
+            environment: environment.clone(),
+            release: settings.release.clone(),
+            host: client::host_name(),
+        };
+
         let mut config = crate::Config::new(dsn);
         config.environment = environment;
         config.release = settings.release;
@@ -214,9 +394,20 @@ impl ServiceProvider for LaraBugServiceProvider {
         // catches.
         client::start(config);
 
-        app.logging().layer(WorkLayer);
+        // Only the framework's spans. Without a filter a layer asks for every
+        // span and event of every library at every level, and `tracing` then
+        // builds each of them for nothing.
+        app.logging()
+            .layer(WorkLayer.with_filter(filter_fn(|metadata| {
+                metadata.is_span() && metadata.target().starts_with("laravel")
+            })));
         app.errors().report_all(report);
         app.middleware().append(record_request);
+
+        #[cfg(feature = "telemetry")]
+        if settings.telemetry.enabled {
+            start_telemetry(app, &settings.telemetry, telemetry_identity);
+        }
 
         // Dropped when the application shuts down, which gives the reports of
         // a short command, such as `schedule:run`, the time to go out.
@@ -238,12 +429,71 @@ impl ServiceProvider for LaraBugServiceProvider {
     }
 }
 
+/// Starts telemetry: the tracer provider with the SDK's span processor, the
+/// log layer, and the listeners for what the spans do not say.
+#[cfg(feature = "telemetry")]
+fn start_telemetry(
+    app: &mut Registrar,
+    config: &TelemetryConfig,
+    identity: crate::telemetry::Identity,
+) {
+    use crate::telemetry;
+
+    let settings = telemetry::Settings {
+        requests: config.requests,
+        request_sample_rate: config.request_sample_rate,
+        request_exception_sample_rate: config.request_exception_sample_rate,
+        caps: telemetry::Caps {
+            queries: config.request_max_queries,
+            cache_events: config.request_max_cache_events,
+            outgoing: config.request_max_outgoing,
+            mail: config.request_max_mail,
+        },
+        jobs: config.jobs,
+        job_sample_rate: config.job_sample_rate,
+        commands: config.commands,
+        scheduled_tasks: config.scheduled_tasks,
+        batch: telemetry::BatchSettings {
+            request_batch_size: config.request_batch_size,
+            job_batch_size: config.job_batch_size,
+            command_batch_size: config.command_batch_size,
+            scheduled_task_batch_size: config.scheduled_task_batch_size,
+            log_batch_size: config.log_batch_size,
+            interval: config.flush_interval,
+            queue_size: 10_000,
+            timeout: Duration::from_secs(5),
+        },
+    };
+
+    let provider = telemetry::start(settings, identity, app.config());
+    app.logging().tracer_provider(provider);
+
+    if config.logs {
+        let level = config.logs_level;
+        if let Some(telemetry) = telemetry::get() {
+            app.logging().layer(
+                telemetry::LogLayer {
+                    telemetry: telemetry.clone(),
+                    level,
+                }
+                .with_filter(filter_fn(move |metadata| {
+                    telemetry::LogLayer::wants(level, metadata)
+                })),
+            );
+        }
+    }
+
+    telemetry::listen(app.events());
+}
+
 /// Waits for the queue when the application shuts down.
 struct FlushOnExit;
 
 impl Drop for FlushOnExit {
     fn drop(&mut self) {
         client::flush(Duration::from_secs(2));
+        #[cfg(feature = "telemetry")]
+        crate::telemetry::flush(Duration::from_secs(2));
     }
 }
 
@@ -455,7 +705,84 @@ impl ScanCommand {
 pub async fn record_request(request: Request, next: Next) -> Response {
     note_request(&request);
 
-    next.run(request).await
+    #[cfg(feature = "telemetry")]
+    let telemetry = crate::telemetry::get().map(|_| TelemetryDetails::of(&request));
+
+    let response = next.run(request).await;
+
+    #[cfg(feature = "telemetry")]
+    if let Some(details) = telemetry {
+        details.note(&response);
+    }
+
+    response
+}
+
+/// What a request's telemetry record carries beyond its span: what the
+/// middleware sees of the request on the way in, and of the response and
+/// the user on the way out. Kept for the request's span, which ends once the
+/// body is sent.
+#[cfg(feature = "telemetry")]
+struct TelemetryDetails {
+    span: Option<opentelemetry::trace::SpanId>,
+    details: crate::telemetry::RequestDetails,
+}
+
+#[cfg(feature = "telemetry")]
+impl TelemetryDetails {
+    fn of(request: &Request) -> Self {
+        let span = innermost_work().and_then(|work| work.try_lock().ok()?.otel_span);
+        let headers = request.headers();
+        let content_length = |headers: &HeaderMap| {
+            headers
+                .get("content-length")
+                .and_then(|value| value.to_str().ok())
+                .and_then(|value| value.parse::<u64>().ok())
+                .unwrap_or(0)
+        };
+
+        Self {
+            span,
+            details: crate::telemetry::RequestDetails {
+                url: request.full_url(),
+                ip: request.ip().to_string(),
+                user_agent: headers
+                    .get("user-agent")
+                    .and_then(|value| value.to_str().ok())
+                    .unwrap_or_default()
+                    .to_string(),
+                headers: RequestDetails::headers_of(headers),
+                request_size: content_length(headers),
+                response_size: 0,
+                user_identifier: String::new(),
+            },
+        }
+    }
+
+    fn note(mut self, response: &Response) {
+        let (Some(span), Some(telemetry)) = (self.span, crate::telemetry::get()) else {
+            return;
+        };
+
+        self.details.response_size = response
+            .headers()
+            .get("content-length")
+            .and_then(|value| value.to_str().ok())
+            .and_then(|value| value.parse::<u64>().ok())
+            .unwrap_or(0);
+
+        // The user the application added to the context while the request
+        // ran, as in an error report.
+        if let (_, Some(user)) = current_context() {
+            self.details.user_identifier = match user.get("id").unwrap_or(&user) {
+                Value::String(id) => id.clone(),
+                Value::Number(id) => id.to_string(),
+                _ => String::new(),
+            };
+        }
+
+        telemetry.note_request_details(span, self.details);
+    }
 }
 
 /// Keeps the request's details with the request's span.
@@ -486,11 +813,16 @@ impl RequestDetails {
     /// The headers by name. A header that came several times is joined, the
     /// way HTTP reads it.
     fn headers_as_json(&self) -> Map<String, Value> {
+        Self::headers_of(&self.headers)
+    }
+
+    /// The headers by name, at most a hundred, each at most 2000 characters.
+    fn headers_of(all: &HeaderMap) -> Map<String, Value> {
         let most_headers = 100;
         let longest_value = 2000;
         let mut headers: Map<String, Value> = Map::new();
 
-        for (name, value) in self.headers.iter().take(most_headers) {
+        for (name, value) in all.iter().take(most_headers) {
             let value: String = value
                 .to_str()
                 .unwrap_or("(not text)")
@@ -568,6 +900,7 @@ fn report(error: &laravel::Error) {
         user,
         thread: client::current_thread_name(),
         occurred_at: SystemTime::now(),
+        trace_id: current_trace_id(),
     });
 }
 
@@ -620,6 +953,27 @@ pub(crate) fn current_origin() -> Origin {
         .unwrap_or_default()
 }
 
+/// The trace of the work this thread is working on, read without waiting.
+/// Only known with telemetry on, since the trace is the framework's
+/// OpenTelemetry trace, which only exists once the SDK's tracer provider is
+/// installed.
+pub(crate) fn current_trace_id() -> Option<String> {
+    innermost_work().and_then(|work| work.try_lock().ok()?.trace_id.clone())
+}
+
+/// The trace of the work this thread is working on, and the trace it was
+/// started from, as LaraBug's records carry them.
+#[cfg(feature = "telemetry")]
+pub(crate) fn current_trace_ids() -> Option<crate::telemetry::trace::Ids> {
+    let work = innermost_work()?;
+    let work = work.try_lock().ok()?;
+
+    Some(crate::telemetry::trace::Ids {
+        trace_id: work.trace_id.clone()?,
+        parent_trace_id: work.parent_trace_id.clone(),
+    })
+}
+
 /// The innermost request, job, task or command this thread is working on.
 fn innermost_work() -> Option<Arc<Mutex<Work>>> {
     WORK.try_with(|work| work.try_borrow().ok()?.last().cloned())
@@ -631,6 +985,18 @@ fn innermost_work() -> Option<Arc<Mutex<Work>>> {
 #[derive(Debug, Default)]
 struct Work {
     kind: WorkKind,
+    /// The span's OpenTelemetry trace id, read the first time the span is
+    /// entered. With telemetry on, the request, the jobs it queues and the
+    /// errors inside any of them share it.
+    trace_id: Option<String>,
+    /// The trace this work continues, when it was started from elsewhere,
+    /// such as the request that queued a job.
+    #[cfg(feature = "telemetry")]
+    parent_trace_id: Option<String>,
+    /// The span's OpenTelemetry id, which the SDK keeps a request's details
+    /// under for its telemetry.
+    #[cfg(feature = "telemetry")]
+    otel_span: Option<opentelemetry::trace::SpanId>,
     fields: Map<String, Value>,
     /// What the SDK's middleware saw of the request, once it ran.
     request: Option<RequestDetails>,
@@ -733,6 +1099,11 @@ where
 
         let mut work = Work {
             kind,
+            trace_id: None,
+            #[cfg(feature = "telemetry")]
+            parent_trace_id: None,
+            #[cfg(feature = "telemetry")]
+            otel_span: None,
             fields: Map::new(),
             request: None,
         };
@@ -755,6 +1126,9 @@ where
 
     fn on_enter(&self, id: &Id, context: LayerContext<'_, S>) {
         if let Some(work) = work_of(id, &context) {
+            #[cfg(feature = "telemetry")]
+            note_trace_id(id, &work);
+
             let _ = WORK.try_with(|stack| {
                 if let Ok(mut stack) = stack.try_borrow_mut() {
                     stack.push(work);
@@ -775,6 +1149,39 @@ where
                 }
             });
         }
+    }
+}
+
+/// Notes the trace of a span of work, the first time it is entered. The
+/// OpenTelemetry layer, which the framework adds after the SDK's layers, has
+/// not entered it yet, so the trace is asked of it by the span's id.
+#[cfg(feature = "telemetry")]
+fn note_trace_id(id: &Id, work: &Arc<Mutex<Work>>) {
+    use opentelemetry::trace::TraceContextExt;
+
+    let known = work.try_lock().map(|work| work.trace_id.is_some());
+    if known.unwrap_or(true) {
+        return;
+    }
+
+    // Asked without holding the lock, since asking starts the span's
+    // OpenTelemetry side, which runs the framework's and the SDK's code.
+    let spot = tracing::dispatcher::get_default(|dispatch| {
+        let context = tracing_opentelemetry::get_otel_context(id, dispatch)?;
+        let span = context.span();
+        let span_context = span.span_context();
+
+        span_context
+            .is_valid()
+            .then(|| (span_context.trace_id(), span_context.span_id()))
+    });
+
+    if let (Some((trace, span)), Ok(mut work)) = (spot, work.try_lock()) {
+        let continued = crate::telemetry::trace::CONTINUED.contains(span);
+        let ids = crate::telemetry::trace::ids(trace, span, continued);
+        work.trace_id = Some(ids.trace_id);
+        work.parent_trace_id = ids.parent_trace_id;
+        work.otel_span = Some(span);
     }
 }
 

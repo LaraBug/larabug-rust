@@ -106,6 +106,7 @@ pub(crate) fn build(mut captured: Captured, settings: &Settings) -> Value {
             "project_version": settings.release,
             "storage": storage(&captured),
             "custom_data": custom_data(&captured),
+            "trace_id": captured.trace_id,
         },
         "user": captured.user,
     });
@@ -480,6 +481,7 @@ mod tests {
             user: None,
             thread: Some("main".to_string()),
             occurred_at: SystemTime::UNIX_EPOCH + Duration::from_secs(1_800_000_000),
+            trace_id: None,
         }
     }
 
@@ -512,9 +514,8 @@ mod tests {
         let payload = build(captured(), &settings());
         let exception = payload["exception"].as_object().unwrap();
 
-        // `trace_id` and `parent_trace_id` are read too, and deliberately not
-        // sent: they link an error to a monitored request, which this SDK
-        // does not record.
+        // `parent_trace_id` is read too, and not sent: the error's own trace
+        // already leads to the request that queued its job.
         for key in [
             "host",
             "environment",
@@ -531,6 +532,7 @@ mod tests {
             "exception",
             "project_version",
             "custom_data",
+            "trace_id",
         ] {
             assert!(exception.contains_key(key), "the server reads `{key}`");
         }

@@ -62,6 +62,8 @@ mod mask;
 mod panic;
 mod payload;
 mod scan;
+#[cfg(feature = "telemetry")]
+mod telemetry;
 mod transport;
 
 #[cfg(feature = "laravel")]
