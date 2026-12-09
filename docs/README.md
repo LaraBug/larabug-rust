@@ -1,14 +1,14 @@
-# Documentation sources
+# Documentation
 
-The documentation of the LaraBug Rust SDK lives on larabug.com. These pages are the source it was written from, kept next to the code so a change in behaviour and its documentation land in the same pull request.
+The documentation of the LaraBug Rust SDK is published on larabug.com. These pages are the same text, checked against the code in `src/`, so a change in behaviour and its documentation can be reviewed in the same pull request. When one changes, change the other.
 
 | Page | Published at |
 | --- | --- |
 | [Installation](installation.md) | https://www.larabug.com/docs/rust/installation |
 | [Configuration](configuration.md) | https://www.larabug.com/docs/rust/configuration |
 | [Telemetry](telemetry.md) | https://www.larabug.com/docs/rust/telemetry |
-| [Dependencies](dependencies.md) | https://www.larabug.com/docs/rust/dependencies |
-| [A plain Rust program](plain-rust.md) | https://www.larabug.com/docs/rust/plain-rust |
+| [Dependency scanning](dependencies.md) | https://www.larabug.com/docs/rust/dependencies |
+| [Plain Rust](plain-rust.md) | https://www.larabug.com/docs/rust/plain-rust |
 | [Privacy](privacy.md) | https://www.larabug.com/docs/rust/privacy |
 
-The API itself is documented on [docs.rs](https://docs.rs/larabug). The `docs/` directory is not part of the published crate.
+Links to other parts of LaraBug's documentation point at larabug.com. The API itself is documented on [docs.rs](https://docs.rs/larabug). The `docs/` directory is not part of the published crate.
