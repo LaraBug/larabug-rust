@@ -1,6 +1,6 @@
 [package]
 name = "larabug"
-version = "0.2.0-beta.1"
+version = "0.2.0"
 edition = "2024"
 # What the crate itself needs. The `laravel` feature needs Rust 1.99, which
 # `laravel-rust` declares itself, so Cargo says so when it is turned on.
