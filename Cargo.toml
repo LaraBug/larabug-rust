@@ -9,8 +9,13 @@ description = "Error tracking and monitoring for Rust and Laravel Rust applicati
 license = "MIT"
 repository = "https://github.com/LaraBug/larabug-rust"
 homepage = "https://www.larabug.com"
-# The screenshots and the CI workflow are not part of the crate.
-exclude = ["docs/", ".forgejo/", "SPIKE.md"]
+documentation = "https://docs.rs/larabug"
+keywords = ["larabug", "laravel", "error-tracking", "monitoring", "telemetry"]
+categories = ["development-tools::debugging", "web-programming"]
+# The documentation sources, the screenshots, the logo the README shows from
+# GitHub, the repository's community files and the CI workflow are not part
+# of the crate.
+exclude = ["docs/", ".github/", ".forgejo/", "SPIKE.md"]
 
 # docs.rs documents every feature, so the Laravel Rust provider is on the
 # crate's page too.

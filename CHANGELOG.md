@@ -14,11 +14,11 @@ No longer a beta, and telemetry for Laravel Rust, on by default as in the PHP SD
 8. When a Laravel Rust application shuts down, it waits up to five seconds in all for the error reports and the telemetry, posted at the same time. It waited two seconds for the error reports before.
 9. `larabug::flush` also posts the telemetry that is waiting.
 10. `larabug:test` and `larabug:scan` no longer explain a 403 as Rust not being enabled for the account. A 403 still means the application refuses errors, or has CVE scanning off, and is handled as before.
-11. Compiling telemetry in costs a small Laravel Rust application about 4 seconds on a clean debug build and 7 on a release build, for 14 more crates. The README has the numbers.
+11. Compiling telemetry in costs a small Laravel Rust application about 4 seconds on a clean debug build and 7 on a release build, for 14 more crates. The [telemetry documentation](https://www.larabug.com/docs/rust/telemetry) has the numbers.
 
 Known limits:
 
-1. What Laravel Rust's spans and events do not carry is sent empty: a request's route name, phases, memory and body; a query's connection name (the database system stands in); mail subjects and recipients; a job's payload, tags and limits; a command's arguments. The README lists them all.
+1. What Laravel Rust's spans and events do not carry is sent empty: a request's route name, phases, memory and body; a query's connection name (the database system stands in); mail subjects and recipients; a job's payload, tags and limits; a command's arguments. The [telemetry documentation](https://www.larabug.com/docs/rust/telemetry) lists them all.
 2. An attempt of a job that failed and will run again is sent as `released`, since LaraBug has no status for it.
 3. Queue depth is not sent.
 

@@ -66,8 +66,8 @@
 //! requests, and logs from `info`. It runs where error reporting runs, so
 //! only in the environments in `LB_ENVIRONMENTS`. `LB_TELEMETRY=false` turns
 //! it off, and each stream has a switch of its own. See [`TelemetryConfig`]
-//! for the settings, and the README for what Laravel Rust does not tell the
-//! SDK.
+//! for the settings, and <https://www.larabug.com/docs/rust/telemetry> for
+//! what Laravel Rust does not tell the SDK.
 //!
 //! # How it finds out what an error came from
 //!
