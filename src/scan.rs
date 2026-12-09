@@ -720,13 +720,11 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
         assert_eq!(
             ScanOutcome::from_answer(
                 403,
-                r#"{"error":"feature_disabled","feature":"rust","message":"The Rust SDK is in beta and is not enabled for this account."}"#
+                r#"{"error":"feature_disabled","feature":"cve","message":"The cve feature is not enabled for this project."}"#
             ),
             ScanOutcome::Refused {
                 status: 403,
-                message: Some(
-                    "The Rust SDK is in beta and is not enabled for this account.".to_string()
-                ),
+                message: Some("The cve feature is not enabled for this project.".to_string()),
             }
         );
         assert_eq!(

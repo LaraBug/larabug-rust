@@ -559,9 +559,7 @@ impl TestCommand {
                 console.error(format!("LaraBug answered with status {status}."));
                 console.line(match status {
                     401 => "The keys in LB_DSN are not accepted. Copy the DSN from LaraBug again.",
-                    403 => {
-                        "The Rust SDK is in beta and is not enabled for this account yet, or this application does not accept errors."
-                    }
+                    403 => "This application does not accept error reports.",
                     402 => "The plan's limit is reached, or the application is deactivated.",
                     404 => "The DSN's address is not a LaraBug endpoint. It ends in /api/log.",
                     422 => "The account is not verified, or the report was not understood.",
@@ -671,10 +669,9 @@ impl ScanCommand {
             ScanOutcome::Refused { status, message } => {
                 console.error(format!("LaraBug answered with status {status}."));
                 console.line(match status {
-                    // LaraBug says which: the application's setting, or the
-                    // account's Rust beta.
+                    // LaraBug's own message says why, when it gives one.
                     403 => message.unwrap_or_else(|| {
-                        "CVE scanning is not enabled for this application, or Rust is not enabled for this account yet.".to_string()
+                        "CVE scanning is not enabled for this application.".to_string()
                     }),
                     402 => "The plan's limit is reached, or the application is deactivated.".to_string(),
                     422 => format!(

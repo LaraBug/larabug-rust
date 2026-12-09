@@ -2,17 +2,18 @@
 
 The LaraBug SDK for Rust applications, with first class support for [Laravel Rust](https://laravel.com/rust). It reports errors and panics to [LaraBug](https://www.larabug.com) as issues.
 
-This is a beta. It reports errors, and sends your dependencies so LaraBug can check them for known vulnerabilities. With Laravel Rust it also sends telemetry: requests with their queries, cache calls, outgoing requests and mail, queue jobs, commands, scheduled tasks and logs. Telemetry is on by default, as in the PHP SDK, and `LB_TELEMETRY=false` turns it off. `CHANGELOG.md` lists what each version does.
-
-While it is in beta, LaraBug accepts reports from this SDK only for accounts that have Rust enabled. For any other account `larabug:test` says so, and nothing is stored.
+It reports errors, and sends your dependencies so LaraBug can check them for known vulnerabilities. With Laravel Rust it also sends telemetry: requests with their queries, cache calls, outgoing requests and mail, queue jobs, commands, scheduled tasks and logs. Telemetry is on by default, as in the PHP SDK, and `LB_TELEMETRY=false` turns it off. `CHANGELOG.md` lists what each version does.
 
 ## Laravel Rust
 
-Add the crate with its `laravel` feature, which includes telemetry:
+Add the crate with its `laravel` feature, which includes telemetry, to your `Cargo.toml`:
 
+```toml
+[dependencies]
+larabug = { version = "0.2", features = ["laravel"] }
 ```
-cargo add larabug --features laravel
-```
+
+Or run `cargo add larabug --features laravel`.
 
 Register the provider in `src/app.rs`:
 
@@ -181,8 +182,9 @@ It also costs build time. On the same machine, a clean debug build of a small La
 
 ## A plain Rust program
 
-```
-cargo add larabug
+```toml
+[dependencies]
+larabug = "0.2"
 ```
 
 ```rust
@@ -229,7 +231,7 @@ From then on the SDK sends the name, version and source of every package in it:
 1. From its own thread, never from a request.
 2. Once when the application starts, and once a day while it runs. A small file in the temporary directory remembers when LaraBug last answered for this lockfile, so a command that cron starts every minute sends it once a day too.
 3. Only from a release build, and not in the `local` environment. `LB_CVE_ENABLED=true` sends from any build, and `LB_CVE_ENABLED=false` never sends. In a plain Rust program the same choice is `Config::cve_scan`.
-4. When LaraBug answers that the lockfile has not changed, that your plan has no CVE scanning, or refuses it (CVE scanning is off for the application, or Rust is not enabled for your account yet), the SDK does not ask again for a day. When it answers that a limit is reached, the SDK pauses as it does for error reports.
+4. When LaraBug answers that the lockfile has not changed, that your plan has no CVE scanning, or refuses it (CVE scanning is off for the application), the SDK does not ask again for a day. When it answers that a limit is reached, the SDK pauses as it does for error reports.
 
 Each package goes with its source as `Cargo.lock` writes it. Your own crates, and any other crate read from a path, have none, so LaraBug does not look them up. It only looks up crates from crates.io, and lists the others with where they came from. Credentials in a git or registry URL are removed before anything is sent. Nothing else about your application goes with it.
 
