@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.2
+
+No change in behaviour. The `LB_LOGS_LEVEL` row in the telemetry settings on docs.rs now names the levels the SDK reads (`trace`, `debug`, `info`, `warning`, `error`) and says that `notice` is read as `info`, and `critical`, `alert` and `emergency` as `error`. It listed `notice` as a level of its own. The 0.2.0 entry below no longer lists `retried` among how a job attempt ends: it is `completed`, `released` or `failed`.
+
 ## 0.2.1
 
 No change in behaviour. The crate's page on crates.io and docs.rs gets the new README: the LaraBug logo, badges, a quick start, and links to the documentation, which now lives at https://www.larabug.com/docs/rust/installation. The `laravel` module's API documentation links to the telemetry page for what Laravel Rust does not tell the SDK, and the manifest names the documentation, keywords and categories.
