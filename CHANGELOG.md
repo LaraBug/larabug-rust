@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.1
+
+No change in behaviour. The crate's page on crates.io and docs.rs gets the new README: the LaraBug logo, badges, a quick start, and links to the documentation, which now lives at https://www.larabug.com/docs/rust/installation. The `laravel` module's API documentation links to the telemetry page for what Laravel Rust does not tell the SDK, and the manifest names the documentation, keywords and categories.
+
 ## 0.2.0
 
 No longer a beta, and telemetry for Laravel Rust, on by default as in the PHP SDK. This is everything that changed since 0.1.0-beta.1.
