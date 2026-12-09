@@ -190,7 +190,7 @@ pub struct LaraBugConfig {
 /// | `LB_TRACK_SCHEDULED_TASKS` | Scheduled task runs and skips. | `true` |
 /// | `LB_SCHEDULED_TASK_BATCH_SIZE` | Task runs per batch. | `20` |
 /// | `LB_LOGS_ENABLED` | Log lines. | `true` |
-/// | `LB_LOGS_LEVEL` | The lowest level sent: `debug`, `info`, `notice`, `warning`, `error` and up. | `info` |
+/// | `LB_LOGS_LEVEL` | The lowest level sent: `trace`, `debug`, `info`, `warning` or `error`. `notice` is read as `info`, and `critical`, `alert` and `emergency` as `error`. | `info` |
 /// | `LB_LOGS_BATCH_SIZE` | Log lines per batch. | `50` |
 /// | `LB_FLUSH_INTERVAL` | The longest, in seconds, a record waits for its batch to fill. | `10` |
 ///
