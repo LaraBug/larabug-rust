@@ -50,6 +50,8 @@ If the project maintainer has any additional requirements, you will find them li
 
 - **Keep the minimum Rust version.** Without features the crate builds on Rust 1.88, the `rust-version` in `Cargo.toml`.
 
+- **Follow Laravel Rust.** Each minor version of the crate works with one minor version of `laravel-rust`, the newest. A nightly job on the Forgejo mirror builds against the newest dependencies and fails when Laravel Rust has a minor version the crate does not allow yet.
+
 - **One pull request per feature.** If you want to do more than one thing, send multiple pull requests.
 
 - **Send coherent history.** Make sure each individual commit in your pull request is meaningful. If you had to make multiple intermediate commits while developing, please [squash them](https://www.git-scm.com/book/en/v2/Git-Tools-Rewriting-History#Changing-Multiple-Commit-Messages) before submitting.
