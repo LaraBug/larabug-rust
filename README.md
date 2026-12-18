@@ -22,7 +22,7 @@ Add the crate with its `laravel` feature to your `Cargo.toml`:
 
 ```toml
 [dependencies]
-larabug = { version = "0.2", features = ["laravel"] }
+larabug = { version = "0.3", features = ["laravel"] }
 ```
 
 Set the DSN of your LaraBug application in `.env`. It is the same DSN the PHP SDK uses:
@@ -50,7 +50,7 @@ It reports in `production` only, until you list other environments in `LB_ENVIRO
 
 ## A plain Rust program
 
-Without Laravel Rust, add `larabug = "0.2"` and start it at the top of `main`. Errors you pass to `report` and panics are sent. Keep the guard that `init` returns for as long as the program runs:
+Without Laravel Rust, add `larabug = "0.3"` and start it at the top of `main`. Errors you pass to `report` and panics are sent. Keep the guard that `init` returns for as long as the program runs:
 
 ```rust
 fn main() {
@@ -80,11 +80,21 @@ The API is documented on [docs.rs](https://docs.rs/larabug), and [`CHANGELOG.md`
 - [LaraBug Laravel SDK](https://github.com/LaraBug/LaraBug). The SDK for PHP and Laravel.
 - [LaraBug JavaScript SDK](https://github.com/LaraBug/larabug-js). Frontend error tracking for vanilla JavaScript, React, Vue 3, and Inertia.js.
 
+## Laravel Rust versions
+
+Cargo treats each 0.x version of `laravel-rust` as a different crate, so each minor version of `larabug` works with one minor version of Laravel Rust, the newest when it was released:
+
+| Laravel Rust | larabug |
+| --- | --- |
+| 0.4 | 0.3 |
+| 0.2 and 0.3 | none, upgrade the framework to 0.4 |
+| 0.1 | 0.2 |
+
 ## Cargo features
 
 | Feature | What it adds |
 | --- | --- |
-| `laravel` | The service provider for Laravel Rust, with telemetry. Needs Rust 1.99, like the framework. |
+| `laravel` | The service provider for Laravel Rust 0.4, with telemetry. Needs Rust 1.99, like the framework. |
 | `platform-certs` | Checks certificates against the operating system's store instead of the built in list. For a self hosted LaraBug with a certificate from your own authority. |
 | `telemetry` | Telemetry for Laravel Rust, through the framework's OpenTelemetry support. `laravel` turns it on, and it turns on `laravel`. |
 

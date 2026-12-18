@@ -126,6 +126,6 @@ In your application, it was measured on an Apple M1 Max with a test application 
 
 Most of it is the framework building its OpenTelemetry spans, which any OpenTelemetry export pays: with requests switched off, so that spans are built and counted but nothing is sent, it is 13.0 ms. Sending every request adds the work of turning each one into its record and posting it, on the client's thread. A log line costs about 18 µs. At rest, telemetry adds about 2 MB.
 
-It costs build time too. On the same machine, telemetry made a clean debug build of a small Laravel Rust application 3.9 seconds slower (33.4 against 29.5 seconds) and a release build 6.6 seconds slower (67.0 against 60.4). It adds 14 crates to the 298 the application compiles otherwise, and 1.7 MB (6 %) to the release binary.
+It costs build time too. On the same machine, telemetry made a clean debug build of a small Laravel Rust application 3.9 seconds slower (33.4 against 29.5 seconds) and a release build 6.6 seconds slower (67.0 against 60.4). It adds 14 crates to the 298 the application compiles otherwise, and 1.7 MB (6 %) to the release binary. Those figures are from Laravel Rust 0.1. With Laravel Rust 0.4, telemetry adds 20 crates to the 290 a small application compiles otherwise.
 
 With `LB_TELEMETRY=false` and no `OTEL_EXPORTER_OTLP_ENDPOINT` of your own, the framework installs no OpenTelemetry layer, so no spans are built at all.

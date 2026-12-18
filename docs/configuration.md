@@ -77,7 +77,7 @@ A value set here is used as it is, without the reading above, though a batch siz
 
 | Feature | What it adds |
 | --- | --- |
-| `laravel` | The service provider for Laravel Rust, the `larabug:test` and `larabug:scan` commands, and telemetry. Needs Rust 1.99, as the framework does. |
+| `laravel` | The service provider for Laravel Rust 0.4, the `larabug:test` and `larabug:scan` commands, and telemetry. Needs Rust 1.99, as the framework does. |
 | `telemetry` | Telemetry for Laravel Rust, through the framework's OpenTelemetry support. `laravel` turns it on, and it turns on `laravel`, so either name gives both. |
 | `platform-certs` | Checks LaraBug's certificate against the operating system's store instead of the list built into the crate. For a self hosted LaraBug with a certificate from your own authority. |
 

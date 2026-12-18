@@ -2,13 +2,13 @@
 
 Published at https://www.larabug.com/docs/rust/installation.
 
-`larabug` is the LaraBug crate for Rust, written first for [Laravel Rust](https://laravel.com/rust). It reports errors and panics as issues, sends telemetry, and sends your `Cargo.lock` to be checked for known vulnerabilities. Version 0.2 needs Rust 1.99 with its `laravel` feature, as the framework does. A Rust program without Laravel Rust needs Rust 1.88 and has [a page of its own](plain-rust.md).
+`larabug` is the LaraBug crate for Rust, written first for [Laravel Rust](https://laravel.com/rust). It reports errors and panics as issues, sends telemetry, and sends your `Cargo.lock` to be checked for known vulnerabilities. Version 0.3 works with Laravel Rust 0.4, and needs Rust 1.99 with its `laravel` feature, as the framework does. A Rust program without Laravel Rust needs Rust 1.88 and has [a page of its own](plain-rust.md).
 
 ## Add the crate
 
 ```toml
 [dependencies]
-larabug = { version = "0.2", features = ["laravel"] }
+larabug = { version = "0.3", features = ["laravel"] }
 ```
 
 Or let Cargo write the line:
@@ -18,6 +18,16 @@ cargo add larabug --features laravel
 ```
 
 The `laravel` feature brings the service provider and telemetry with it. [Configuration](configuration.md#cargo-features) lists the features.
+
+### Laravel Rust versions
+
+Cargo treats each 0.x version of `laravel-rust` as a different crate, so each minor version of `larabug` works with one minor version of Laravel Rust, the newest when it was released. With any other pairing the application compiles two copies of the framework, and the provider does not fit the application's.
+
+| Laravel Rust | larabug |
+| --- | --- |
+| 0.4 | 0.3 |
+| 0.2 and 0.3 | none, upgrade the framework to 0.4 |
+| 0.1 | 0.2 |
 
 ## Register the provider
 
