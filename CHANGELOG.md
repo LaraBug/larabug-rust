@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.3.0
+
+For Laravel Rust 0.4. The `laravel` and `telemetry` features now build on `laravel-rust` 0.4 instead of 0.1. Cargo treats each 0.x version as incompatible with the others, so larabug 0.3 works with Laravel Rust 0.4 only, and 0.2 with 0.1 only. A plain Rust program is not affected.
+
+1. Reports, telemetry and settings are the same as in 0.2.2. Nothing the SDK reads from the framework changed between 0.1.4 and 0.4.0: the spans of requests, jobs, commands, scheduled tasks, queries, cache calls, outgoing requests and mail, the job and scheduler events, error reporting, the context, and the OpenTelemetry settings. The spans gained `sentry.name` and `sentry.op` attributes, which the SDK does not read.
+2. The OpenTelemetry crates stay at the versions Laravel Rust 0.4 compiles with its `opentelemetry` feature (`opentelemetry`, `opentelemetry_sdk` and `opentelemetry-otlp` 0.33, `tracing-opentelemetry` 0.34), as do `regex` and `md-5`, so nothing is built twice.
+3. One thing differs, and it comes from the framework: Laravel Rust 0.4 compiles rustls with aws-lc-rs where 0.1 used ring, and installs aws-lc-rs as the process's TLS provider when the application starts. The SDK's HTTP client uses the process's provider, so in a Laravel Rust application the reports now go to LaraBug over aws-lc-rs, which offers the post quantum key exchange (X25519MLKEM768) first and falls back to X25519. A plain Rust program still uses ring.
+4. The SDK still compiles ring, which the plain build and the lockfile's hash need, so a Laravel Rust application now compiles both ring and aws-lc-rs. ring alone takes about 3 seconds to compile, and compiles alongside the framework's crates.
+5. With Laravel Rust 0.4, telemetry adds 20 crates to the 290 a small application compiles, where it added 14 to 298 with 0.1. The build time could not be measured apart from the noise between runs this time, so the documentation keeps the figures measured with 0.1 and says so.
+6. Rust versions are unchanged: 1.99 with the `laravel` feature, which `laravel-rust` 0.4 still declares, and 1.88 without features.
+
+Upgrading: move the application to Laravel Rust 0.4 first, with its upgrade guide (`docs/upgrade.md` in the `laravel-rust` crate), then set `larabug = { version = "0.3", features = ["laravel"] }`. The SDK's setup does not change: the same provider, settings and commands. An application on Laravel Rust 0.2 or 0.3 has no larabug version that fits, and has to go to 0.4.
+
 ## 0.2.2
 
 No change in behaviour. The `LB_LOGS_LEVEL` row in the telemetry settings on docs.rs now names the levels the SDK reads (`trace`, `debug`, `info`, `warning`, `error`) and says that `notice` is read as `info`, and `critical`, `alert` and `emergency` as `error`. It listed `notice` as a level of its own. The 0.2.0 entry below no longer lists `retried` among how a job attempt ends: it is `completed`, `released` or `failed`.

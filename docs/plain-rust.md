@@ -8,7 +8,7 @@ The crate works in any Rust program, without Laravel Rust: a command line tool, 
 
 ```toml
 [dependencies]
-larabug = "0.2"
+larabug = "0.3"
 ```
 
 Without features it needs Rust 1.88 and compiles no web framework.

@@ -2,13 +2,13 @@
 
 Published at https://www.larabug.com/docs/rust/installation.
 
-`larabug` is the LaraBug crate for Rust, written first for [Laravel Rust](https://laravel.com/rust). It reports errors and panics as issues, sends telemetry, and sends your `Cargo.lock` to be checked for known vulnerabilities. Version 0.2 needs Rust 1.99 with its `laravel` feature, as the framework does. A Rust program without Laravel Rust needs Rust 1.88 and has [a page of its own](plain-rust.md).
+`larabug` is the LaraBug crate for Rust, written first for [Laravel Rust](https://laravel.com/rust). It reports errors and panics as issues, sends telemetry, and sends your `Cargo.lock` to be checked for known vulnerabilities. Version 0.3 works with Laravel Rust 0.4, and needs Rust 1.99 with its `laravel` feature, as the framework does. For Laravel Rust 0.1, use version 0.2. A Rust program without Laravel Rust needs Rust 1.88 and has [a page of its own](plain-rust.md).
 
 ## Add the crate
 
 ```toml
 [dependencies]
-larabug = { version = "0.2", features = ["laravel"] }
+larabug = { version = "0.3", features = ["laravel"] }
 ```
 
 Or let Cargo write the line:
