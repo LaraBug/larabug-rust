@@ -1,0 +1,83 @@
+name: newest dependencies
+
+# Every night, what a new application gets: the newest version of every
+# dependency the manifest allows, built and tested, and a failure when
+# Laravel Rust has a newer minor version than the manifest allows. Each 0.x
+# minor is a different crate to Cargo, so an application on it cannot use the
+# provider until the SDK moves to it. Not on push, so a framework release never
+# fails an unrelated branch. The schedule only fires for the mirror's default
+# branch; run it by hand from the mirror's Actions page.
+on:
+  schedule:
+    - cron: '0 3 * * *'
+  workflow_dispatch:
+
+env:
+  # Take the newest versions even where they need a newer Rust than the
+  # crate's rust-version. The minimum is checked by the tests workflow.
+  CARGO_RESOLVER_INCOMPATIBLE_RUST_VERSIONS: allow
+
+jobs:
+  newest:
+    name: Newest dependencies
+    # Forgejo runners are Linux only. ubuntu-latest is the runner's own image,
+    # not GitHub's.
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Install Rust
+        uses: https://github.com/dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - name: Cache the build
+        uses: https://github.com/Swatinem/rust-cache@v2
+
+      - name: Take the newest versions the manifest allows
+        run: cargo update
+
+      - name: Lint with every feature
+        run: cargo clippy --all-targets --all-features -- -D warnings
+
+      - name: Run the tests without features
+        run: cargo test
+
+      - name: Run the tests with every feature
+        run: cargo test --all-features
+
+      - name: Look for a newer Laravel Rust
+        id: newer
+        run: |
+          allowed=$(cargo pkgid laravel-rust | sed 's/.*@//')
+          # Outside the crate, so Cargo reports what crates.io has rather
+          # than what the lockfile pins.
+          latest=$(cd "$(mktemp -d)" && cargo info laravel-rust | sed -n 's/^version: \([^ ]*\).*/\1/p')
+          if [ -z "$latest" ]; then
+            echo "Could not read the newest laravel-rust from crates.io."
+            exit 1
+          fi
+          echo "The manifest allows laravel-rust $allowed. The newest on crates.io is $latest."
+          if [ "$allowed" != "$latest" ]; then
+            echo "version=$latest" >> "$GITHUB_OUTPUT"
+          fi
+
+      # Tries the SDK on the newer version as it is, so the failure says how
+      # much work the move is, then fails either way.
+      - name: Try the newer Laravel Rust
+        if: steps.newer.outputs.version != ''
+        env:
+          VERSION: ${{ steps.newer.outputs.version }}
+        run: |
+          sed -i.orig "s/^laravel-rust = { version = \"[^\"]*\"/laravel-rust = { version = \"$VERSION\"/" Cargo.toml
+          rm Cargo.toml.orig
+          grep '^laravel-rust = ' Cargo.toml
+          cargo update -p laravel-rust
+          if cargo clippy --all-targets --all-features -- -D warnings && cargo test --all-features; then
+            echo "laravel-rust $VERSION is out. The SDK builds and passes its tests on it unchanged: move the requirement to it and release a new minor version."
+          else
+            echo "laravel-rust $VERSION is out, and the SDK does not build or pass its tests on it unchanged. The output above says where."
+          fi
+          exit 1
