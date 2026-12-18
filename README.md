@@ -80,6 +80,16 @@ The API is documented on [docs.rs](https://docs.rs/larabug), and [`CHANGELOG.md`
 - [LaraBug Laravel SDK](https://github.com/LaraBug/LaraBug). The SDK for PHP and Laravel.
 - [LaraBug JavaScript SDK](https://github.com/LaraBug/larabug-js). Frontend error tracking for vanilla JavaScript, React, Vue 3, and Inertia.js.
 
+## Laravel Rust versions
+
+Cargo treats each 0.x version of `laravel-rust` as a different crate, so each minor version of `larabug` works with one minor version of Laravel Rust, the newest when it was released:
+
+| Laravel Rust | larabug |
+| --- | --- |
+| 0.4 | 0.3 |
+| 0.2 and 0.3 | none, upgrade the framework to 0.4 |
+| 0.1 | 0.2 |
+
 ## Cargo features
 
 | Feature | What it adds |
